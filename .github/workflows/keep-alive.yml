@@ -1,6 +1,9 @@
 name: Keep Atômica Print Lab awake
 
 on:
+  push:
+    branches:
+      - main
   schedule:
     # Executa a cada 10 minutos (horários em UTC).
     - cron: "3,13,23,33,43,53 * * * *"
