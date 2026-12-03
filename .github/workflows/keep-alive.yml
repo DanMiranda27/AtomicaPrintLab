@@ -25,25 +25,46 @@ jobs:
       - name: Acessar o Atômica Print Lab
         env:
           APP_URL: https://atomicaprintlab.streamlit.app/
+        shell: bash
         run: |
-          set -euo pipefail
-          echo "Verificando: $APP_URL"
+          set -uo pipefail
+          COOKIE_JAR="$RUNNER_TEMP/atomica-cookies.txt"
+          HEADERS="$RUNNER_TEMP/atomica-headers.txt"
 
+          echo "Verificando: $APP_URL"
+          echo "Executando diagnóstico com cookies e limite de redirecionamentos."
+
+          set +e
           http_code="$(curl \
             --silent \
             --show-error \
             --location \
+            --max-redirs 10 \
+            --cookie "$COOKIE_JAR" \
+            --cookie-jar "$COOKIE_JAR" \
+            --dump-header "$HEADERS" \
             --output /dev/null \
             --write-out '%{http_code}' \
             --connect-timeout 15 \
             --max-time 60 \
-            --retry 2 \
-            --retry-delay 5 \
-            --retry-all-errors \
-            --user-agent 'Mozilla/5.0 (compatible; AtomicaPrintLabKeepAlive/1.0)' \
+            --retry 1 \
+            --retry-delay 3 \
+            --user-agent 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' \
             "$APP_URL")"
+          curl_status=$?
+          set -e
 
-          echo "HTTP status: $http_code"
+          echo "curl exit code: $curl_status"
+          echo "Final HTTP status: ${http_code:-none}"
+          echo "Redirect response headers:"
+          if [[ -f "$HEADERS" ]]; then
+            grep -iE '^(HTTP/|location:|set-cookie:)' "$HEADERS" | tail -n 60 || true
+          fi
+
+          if [[ "$curl_status" -ne 0 ]]; then
+            echo "::error::A requisição falhou no curl (código $curl_status). Consulte a cadeia de redirecionamentos acima."
+            exit "$curl_status"
+          fi
 
           if [[ ! "$http_code" =~ ^2[0-9]{2}$ ]]; then
             echo "::error::O aplicativo respondeu com HTTP $http_code"
