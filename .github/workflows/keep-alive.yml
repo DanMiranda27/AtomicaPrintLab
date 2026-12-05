@@ -30,7 +30,7 @@ jobs:
       - name: Instalar cliente HTTP
         run: python -m pip install --disable-pip-version-check requests
 
-      - name: Solicitar reativação pelo endpoint nativo do Streamlit
+      - name: Solicitar reativação e diagnosticar a resposta do Streamlit
         env:
           APP_URL: https://atomicaprintlab.streamlit.app
         run: |
@@ -46,22 +46,43 @@ jobs:
               "Accept": "application/json, text/plain, */*",
           })
 
-          # O status cria o cookie CSRF e retorna o token correspondente.
           status_response = session.get(
               f"{app_url}/api/v2/app/status",
               timeout=(15, 30),
           )
           print(f"Status endpoint HTTP: {status_response.status_code}")
-          status_response.raise_for_status()
-
+          print(f"Status final URL: {status_response.url}")
           csrf_token = status_response.headers.get("x-csrf-token")
-          if not csrf_token:
-              raise RuntimeError(
-                  "O endpoint de status não retornou o token CSRF; "
-                  "a solicitação de reativação não foi enviada."
+
+          if status_response.status_code == 404 or not csrf_token:
+              print("Status sem token CSRF; testando a página raiz.")
+              print(
+                  "Resposta do status: "
+                  + (status_response.text or "")[:250].replace("\n", " ")
               )
 
-          # Reproduz a chamada HTTP feita pelo botão de reativação do Streamlit.
+              root_response = session.get(
+                  f"{app_url}/",
+                  timeout=(15, 30),
+              )
+              print(f"Página raiz HTTP: {root_response.status_code}")
+              print(f"Página raiz final URL: {root_response.url}")
+              csrf_token = (
+                  root_response.headers.get("x-csrf-token")
+                  or session.cookies.get("_streamlit_csrf")
+              )
+              cookie_names = sorted(cookie.name for cookie in session.cookies)
+              print(f"Cookies recebidos: {cookie_names}")
+              print(f"Token CSRF encontrado na página raiz: {bool(csrf_token)}")
+              root_preview = (root_response.text or "")[:500].replace("\n", " ")
+              print(f"Prévia da página raiz: {root_preview}")
+
+          if not csrf_token:
+              raise RuntimeError(
+                  "Não foi possível obter o token CSRF nem pelo endpoint de status "
+                  "nem pela página raiz."
+              )
+
           resume_response = session.post(
               f"{app_url}/api/v2/app/resume",
               headers={
@@ -81,7 +102,5 @@ jobs:
                   f"HTTP {resume_response.status_code}. Resposta: {preview}"
               )
 
-          print(
-              "SUCESSO: solicitação de reativação aceita pelo Streamlit."
-          )
+          print("SUCESSO: solicitação de reativação aceita pelo Streamlit.")
           PY
