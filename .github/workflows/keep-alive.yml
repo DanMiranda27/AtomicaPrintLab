@@ -2,11 +2,11 @@ name: Keep Atômica Print Lab awake
 
 on:
   push:
-    branches:
-      - main
+    paths:
+      - .github/workflows/keep-alive.yml
   schedule:
-    # Abre uma sessão real do navegador a cada 3 horas (UTC).
-    - cron: "13 */3 * * *"
+    # Reativa o aplicativo pelo endpoint nativo do Streamlit a cada 30 minutos.
+    - cron: "7,37 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -17,100 +17,71 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  keep-awake:
-    name: Manter sessão real do Streamlit ativa
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+  keepalive:
+    name: Reativar o Atômica Print Lab pelo Streamlit
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
     steps:
-      - name: Configurar Node.js
-        uses: actions/setup-node@v4
+      - name: Configurar Python
+        uses: actions/setup-python@v5
         with:
-          node-version: 22
+          python-version: "3.12"
 
-      - name: Instalar Playwright e Chromium
-        run: |
-          npm install --no-save playwright@1.56.1
-          npx playwright install --with-deps chromium
+      - name: Instalar cliente HTTP
+        run: python -m pip install --disable-pip-version-check requests
 
-      - name: Abrir o Atômica Print Lab e acordá-lo automaticamente
+      - name: Solicitar reativação pelo endpoint nativo do Streamlit
         env:
-          APP_URL: https://atomicaprintlab.streamlit.app/
-        shell: bash
+          APP_URL: https://atomicaprintlab.streamlit.app
         run: |
-          node <<'NODE'
-          const { chromium } = require("playwright");
+          python - <<'PY'
+          import os
+          import uuid
+          import requests
 
-          (async () => {
-            const browser = await chromium.launch({
-              headless: true,
-              args: ["--no-sandbox", "--disable-dev-shm-usage"]
-            });
+          app_url = os.environ["APP_URL"].rstrip("/")
+          session = requests.Session()
+          session.headers.update({
+              "User-Agent": "Mozilla/5.0 (compatible; AtomicaPrintLab-KeepAlive/1.0)",
+              "Accept": "application/json, text/plain, */*",
+          })
 
-            try {
-              const page = await browser.newPage({
-                viewport: { width: 1440, height: 1000 }
-              });
+          # O status cria o cookie CSRF e retorna o token correspondente.
+          status_response = session.get(
+              f"{app_url}/api/v2/app/status",
+              timeout=(15, 30),
+          )
+          print(f"Status endpoint HTTP: {status_response.status_code}")
+          status_response.raise_for_status()
 
-              page.setDefaultTimeout(45000);
-              page.on("pageerror", error => {
-                console.log("Erro JavaScript da página: " + error.message);
-              });
+          csrf_token = status_response.headers.get("x-csrf-token")
+          if not csrf_token:
+              raise RuntimeError(
+                  "O endpoint de status não retornou o token CSRF; "
+                  "a solicitação de reativação não foi enviada."
+              )
 
-              console.log("Abrindo o Atômica Print Lab em um navegador real...");
-              const response = await page.goto(process.env.APP_URL, {
-                waitUntil: "domcontentloaded",
-                timeout: 120000
-              });
+          # Reproduz a chamada HTTP feita pelo botão de reativação do Streamlit.
+          resume_response = session.post(
+              f"{app_url}/api/v2/app/resume",
+              headers={
+                  "x-csrf-token": csrf_token,
+                  "x-streamlit-machine-id": str(uuid.uuid4()),
+                  "Origin": app_url,
+                  "Referer": f"{app_url}/",
+              },
+              timeout=(15, 45),
+          )
 
-              const status = response ? response.status() : 0;
-              console.log("Resposta HTTP inicial: " + status);
+          print(f"Resume endpoint HTTP: {resume_response.status_code}")
+          if resume_response.status_code not in (200, 202, 204):
+              preview = (resume_response.text or "")[:300].replace("\n", " ")
+              raise RuntimeError(
+                  "O Streamlit não aceitou a solicitação de reativação. "
+                  f"HTTP {resume_response.status_code}. Resposta: {preview}"
+              )
 
-              if (status >= 500 || status === 0) {
-                throw new Error("O endereço do aplicativo não respondeu corretamente.");
-              }
-
-              await page.waitForTimeout(5000);
-
-              const sleepNotice = page.getByText(
-                /This app has gone to sleep due to inactivity/i
-              ).first();
-
-              if (await sleepNotice.count()) {
-                console.log("Aplicativo hibernando. Acionando a reativação automaticamente...");
-
-                const wakeButton = page.getByRole("button", {
-                  name: /Yes, get this app back up/i
-                });
-
-                await wakeButton.waitFor({ state: "visible", timeout: 45000 });
-                await wakeButton.click();
-              }
-
-              console.log("Aguardando a interface real do Streamlit...");
-              await page.locator('[data-testid="stMainBlockContainer"]').waitFor({
-                state: "visible",
-                timeout: 240000
-              });
-
-              // Mantém a sessão conectada por mais alguns segundos para concluir
-              // a inicialização do frontend e do canal de comunicação do Streamlit.
-              await page.waitForTimeout(20000);
-
-              const pageText = await page.locator("body").innerText();
-
-              if (
-                /This app has gone to sleep due to inactivity/i.test(pageText) ||
-                /Your app is in the oven/i.test(pageText)
-              ) {
-                throw new Error("O aplicativo não concluiu a reativação.");
-              }
-
-              console.log("SUCESSO: interface Streamlit carregada e sessão real estabelecida.");
-            } finally {
-              await browser.close();
-            }
-          })().catch(error => {
-            console.error(error);
-            process.exit(1);
-          });
-          NODE
+          print(
+              "SUCESSO: solicitação de reativação aceita pelo Streamlit."
+          )
+          PY
