@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/keep-alive.yml
   schedule:
+    # Solicita a reativação do Streamlit a cada 30 minutos.
     - cron: "7,37 * * * *"
   workflow_dispatch:
 
@@ -17,7 +18,7 @@ concurrency:
 
 jobs:
   keepalive:
-    name: Verificar endpoint nativo de reativação do Streamlit
+    name: Reativar o Atômica Print Lab
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
@@ -29,7 +30,7 @@ jobs:
       - name: Instalar cliente HTTP
         run: python -m pip install --disable-pip-version-check requests
 
-      - name: Testar rotas de status e reativação
+      - name: Solicitar reativação pelo endpoint do Streamlit
         env:
           APP_URL: https://atomicaprintlab.streamlit.app
         run: |
@@ -45,90 +46,47 @@ jobs:
               "Accept": "application/json, text/plain, */*",
           })
 
-          root = session.get(f"{app_url}/", timeout=(15, 30))
-          print(f"Página raiz: HTTP {root.status_code}; URL final: {root.url}")
+          # Nesta implantação, esta rota fornece o token CSRF no cabeçalho,
+          # embora a resposta de status seja HTTP 404.
+          csrf_response = session.get(
+              f"{app_url}/api/v2/single_app/status",
+              timeout=(15, 30),
+          )
+          csrf_token = csrf_response.headers.get("x-csrf-token")
 
-          csrf_header = root.headers.get("x-csrf-token")
-          csrf_cookies = [
-              cookie for cookie in session.cookies
-              if cookie.name == "_streamlit_csrf"
-          ]
-          print(f"Token CSRF no cabeçalho: {bool(csrf_header)}")
-          print(f"Cookies CSRF encontrados: {len(csrf_cookies)}")
-          for index, cookie in enumerate(csrf_cookies, start=1):
-              print(
-                  f"Cookie CSRF {index}: domain={cookie.domain!r}, "
-                  f"path={cookie.path!r}, secure={cookie.secure}, "
-                  f"value_present={bool(cookie.value)}"
-              )
-
-          token_candidates = []
-          if csrf_header:
-              token_candidates.append(("header", csrf_header))
-          for index, cookie in enumerate(csrf_cookies, start=1):
-              if cookie.value:
-                  token_candidates.append((f"cookie-{index}", cookie.value))
-
-          status_paths = [
-              "/api/v2/app/status",
-              "/api/v2/subdomain/app/status",
-              "/api/v2/single_app/status",
-          ]
-          for path in status_paths:
-              try:
-                  response = session.get(
-                      app_url + path,
-                      timeout=(10, 20),
-                  )
-                  print(
-                      f"GET {path}: HTTP {response.status_code}; "
-                      f"body={(response.text or '')[:180].replace(chr(10), ' ')}"
-                  )
-                  token = response.headers.get("x-csrf-token")
-                  if token:
-                      token_candidates.insert(0, (f"status:{path}", token))
-              except requests.RequestException as exc:
-                  print(f"GET {path}: erro {type(exc).__name__}: {exc}")
-
-          if not token_candidates:
+          if not csrf_token:
               raise RuntimeError(
-                  "A página raiz e as rotas de status não forneceram token CSRF."
+                  "O Streamlit não forneceu o token CSRF para reativação. "
+                  f"HTTP recebido: {csrf_response.status_code}"
               )
 
-          # Testa primeiro a rota de resume padrão usada pelo próprio Streamlit.
-          resume_paths = [
-              "/api/v2/app/resume",
-              "/api/v2/subdomain/app/resume",
-          ]
-          attempted = set()
-          for token_source, token in token_candidates:
-              for path in resume_paths:
-                  key = (token_source, path)
-                  if key in attempted:
-                      continue
-                  attempted.add(key)
-                  response = session.post(
-                      app_url + path,
-                      headers={
-                          "x-csrf-token": token,
-                          "x-streamlit-machine-id": str(uuid.uuid4()),
-                          "Origin": app_url,
-                          "Referer": f"{app_url}/",
-                      },
-                      timeout=(10, 25),
-                  )
-                  print(
-                      f"POST {path} usando {token_source}: "
-                      f"HTTP {response.status_code}; "
-                      f"body={(response.text or '')[:180].replace(chr(10), ' ')}"
-                  )
-                  if response.status_code in (200, 202, 204):
-                      print(
-                          "SUCESSO: o Streamlit aceitou a solicitação de reativação."
-                      )
-                      raise SystemExit(0)
+          print(
+              "Token CSRF recebido do Streamlit "
+              f"(resposta da rota de status: HTTP {csrf_response.status_code})."
+          )
 
-          raise RuntimeError(
-              "Nenhuma combinação de rota e token foi aceita pelo Streamlit."
+          # Replica a chamada do botão nativo de reativação do Streamlit.
+          resume_response = session.post(
+              f"{app_url}/api/v2/app/resume",
+              headers={
+                  "x-csrf-token": csrf_token,
+                  "x-streamlit-machine-id": str(uuid.uuid4()),
+                  "Origin": app_url,
+                  "Referer": f"{app_url}/",
+              },
+              timeout=(15, 45),
+          )
+
+          print(f"Resposta da solicitação de reativação: HTTP {resume_response.status_code}")
+
+          if resume_response.status_code not in (200, 202, 204):
+              preview = (resume_response.text or "")[:300].replace("\n", " ")
+              raise RuntimeError(
+                  "O Streamlit não aceitou a solicitação de reativação. "
+                  f"HTTP {resume_response.status_code}. Resposta: {preview}"
+              )
+
+          print(
+              "SUCESSO: solicitação de reativação aceita pelo Streamlit."
           )
           PY
