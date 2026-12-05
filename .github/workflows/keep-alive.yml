@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: atomica-print-lab-keep-alive
+  group: atomica-print-lab-native-resume
   cancel-in-progress: true
 
 jobs:
