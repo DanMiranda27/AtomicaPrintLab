@@ -1,0 +1,32 @@
+name: Validate Python source
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "**.py"
+      - ".github/workflows/validate-python.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "**.py"
+      - ".github/workflows/validate-python.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compile application modules
+        run: python -m py_compile app.py branding.py mobile_upload.py
