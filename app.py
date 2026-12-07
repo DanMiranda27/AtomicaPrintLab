@@ -5649,6 +5649,164 @@ def build_button_art_png(
     return buffer.getvalue(), artwork.size
 
 
+def _batch_png_export_signature(item_ids: list[int], spec: ButtonSpec, dpi: int) -> str:
+    """Identifica exatamente a seleção, resolução e edição usadas no ZIP preparado."""
+    selected_ids = {int(value) for value in item_ids}
+    payload = []
+    for item in st.session_state.get("artwork_items", []):
+        item_id = int(item.get("id", -1))
+        if item_id not in selected_ids:
+            continue
+        edit = item.get("edit", {})
+        payload.append((
+            item_id,
+            str(item.get("image_digest", "")),
+            str(edit.get("background_mode", "Cor sólida")),
+            str(edit.get("fit_basis_mode", "cut")),
+            round(float(edit.get("zoom", 1.0)), 7),
+            round(float(edit.get("offset_x", 0.0)), 5),
+            round(float(edit.get("offset_y", 0.0)), 5),
+            str(edit.get("background", "#FFFFFF")),
+            str(edit.get("blur_base_color", "#FFFFFF")),
+            round(float(edit.get("blur_strength", 0.5)), 4),
+            str(edit.get("background_image_digest", "")),
+            bool(edit.get("custom_background_active", False)),
+        ))
+    signature_data = (
+        spec.shape, float(spec.size), float(spec.cut), float(spec.art), int(dpi),
+        tuple(payload),
+    )
+    return hashlib.sha256(repr(signature_data).encode("utf-8")).hexdigest()
+
+
+def build_batch_button_art_png_zip(
+    item_ids: list[int],
+    spec: ButtonSpec,
+    *,
+    dpi: int = 300,
+    progress_callback=None,
+) -> dict:
+    """Prepara os PNGs individuais das artes marcadas e os reúne em um ZIP único."""
+    valid_ids = set()
+    for value in item_ids:
+        try:
+            valid_ids.add(int(value))
+        except (TypeError, ValueError):
+            continue
+
+    items = st.session_state.get("artwork_items", [])
+    target_items = [
+        item for item in items
+        if int(item.get("id", -1)) in valid_ids
+    ]
+    if not target_items:
+        return {"bytes": None, "count": 0, "errors": ["Marque ao menos uma arte no Pool."]}
+
+    # A transformação do canvas em foco pode ainda estar no estado do componente.
+    focused_id = st.session_state.get("artwork_selected_id")
+    try:
+        if focused_id is not None and int(focused_id) in valid_ids:
+            _commit_artwork_editor_state(int(focused_id))
+    except (TypeError, ValueError, KeyError):
+        pass
+
+    for item in target_items:
+        prefix = ensure_artwork_edit_state(item, spec, sync_session=False)
+        persist_artwork_edit_state(item, prefix)
+
+    shape_label = "quadrado" if spec.shape == "square" else "redondo"
+    size_label = f"{spec.size:g}x{spec.size:g}mm" if spec.shape == "square" else f"{spec.size:g}mm"
+    zip_name = f"artes_bottons_{shape_label}_{size_label}_{int(dpi)}dpi.zip"
+    buffer = io.BytesIO()
+    errors = []
+    total = len(target_items)
+
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as archive:
+        for index, item in enumerate(target_items, start=1):
+            item_id = int(item.get("id", -1))
+            item_name = str(item.get("name", f"Arte {item_id}"))
+            if progress_callback:
+                progress_callback(
+                    index - 1, total, item_name, "Preparando PNG",
+                    int(round((index - 1) / total * 100)),
+                )
+
+            try:
+                image_bytes = item.get("image")
+                if not isinstance(image_bytes, bytes) or not image_bytes:
+                    raise ValueError("O arquivo da arte está vazio ou indisponível.")
+
+                edit = item.setdefault("edit", {})
+                background_label = str(edit.get("background_mode", "Cor sólida"))
+                if background_label == "Sem preenchimento":
+                    bg = "#FFFFFF"
+                    background_mode = "color"
+                elif background_label == "Imagem desfocada":
+                    bg = str(edit.get("blur_base_color", "#FFFFFF"))
+                    background_mode = "blur"
+                else:
+                    bg = str(edit.get("background", "#FFFFFF"))
+                    background_mode = "color"
+
+                fit_mode = str(edit.get("fit_basis_mode", "cut"))
+                if fit_mode not in {"cut", "art"}:
+                    fit_mode = "cut"
+
+                image_digest = str(item.get("image_digest") or hashlib.sha256(image_bytes).hexdigest())
+                production_image = load_image(image_bytes, bg, image_digest=image_digest)
+
+                background_bytes, background_digest = _custom_background_payload(edit)
+                production_background = (
+                    load_image(background_bytes, bg, image_digest=background_digest)
+                    if background_bytes and background_digest else None
+                )
+
+                clean_png, _png_size = build_button_art_png(
+                    spec,
+                    production_image,
+                    dpi=int(dpi),
+                    zoom=float(edit.get("zoom", 1.0)),
+                    off_x=float(edit.get("offset_x", 0.0)),
+                    off_y=float(edit.get("offset_y", 0.0)),
+                    bg=bg,
+                    fit_mode=fit_mode,
+                    background_mode=background_mode,
+                    blur_mm=float(edit.get("blur_strength", 0.5)),
+                    background_image=production_background,
+                )
+
+                raw_stem = item_name.replace("\\", "/").rsplit("/", 1)[-1]
+                if "." in raw_stem:
+                    raw_stem = raw_stem.rsplit(".", 1)[0]
+                safe_stem = re.sub(r"[^\w.-]+", "_", raw_stem, flags=re.UNICODE).strip("._")[:64]
+                if not safe_stem:
+                    safe_stem = f"arte_{item_id}"
+                file_name = (
+                    f"{index:03d}_botton_{shape_label}_{size_label}_"
+                    f"{int(dpi)}dpi_{safe_stem}_{item_id}.png"
+                )
+                archive.writestr(file_name, clean_png, compress_type=zipfile.ZIP_STORED)
+
+            except Exception as exc:
+                errors.append(f"{item_name}: {str(exc) or 'Não foi possível preparar o PNG.'}")
+
+            if progress_callback:
+                progress_callback(
+                    index, total, item_name, "Concluído" if not errors else "Conferindo",
+                    int(round(index / total * 100)),
+                )
+
+    if errors:
+        return {"bytes": None, "count": 0, "errors": errors}
+
+    return {
+        "bytes": buffer.getvalue(),
+        "count": total,
+        "errors": [],
+        "name": zip_name,
+    }
+
+
 def build_template_svg(spec: ButtonSpec) -> bytes:
     """Gabarito SVG A4 colorido, transparente e dimensionado em milímetros."""
     page_w, page_h = 210.0, 297.0
@@ -7993,6 +8151,95 @@ def main():
                         progress_bar.progress(100, text="Ajustes em lote concluídos · 100%")
                         _finalize_successful_batch_operation(result, "Ajustes em lote")
                     st.rerun()
+
+                with st.container(border=True):
+                    st.markdown("**DOWNLOAD EM LOTE · PNG**")
+                    st.caption(
+                        "Prepara um PNG individual para cada arte marcada no Pool e reúne todos em um único arquivo ZIP, "
+                        "mantendo o enquadramento, o fundo, a transparência e os ajustes de cada uma."
+                    )
+                    batch_export_cols = st.columns([1, 1.25], gap="small")
+                    with batch_export_cols[0]:
+                        batch_png_dpi_label = st.selectbox(
+                            "Resolução dos PNGs",
+                            ["300 dpi · alta qualidade", "600 dpi · máxima definição"],
+                            key="batch_png_export_dpi",
+                            filter_mode=None,
+                            accept_new_options=False,
+                        )
+                        batch_png_dpi = 600 if batch_png_dpi_label.startswith("600") else 300
+                    with batch_export_cols[1]:
+                        prepare_batch_png_zip = st.button(
+                            "PREPARAR DOWNLOAD",
+                            key="prepare_batch_png_zip",
+                            type="primary",
+                            use_container_width=True,
+                            disabled=(selected_count < 1),
+                            help="Gera os PNGs das artes selecionadas e prepara um único arquivo ZIP para baixar.",
+                        )
+
+                    if prepare_batch_png_zip:
+                        progress_bar = st.progress(0, text="Preparando PNGs em lote…")
+                        try:
+                            with st.spinner("Gerando os PNGs individuais e reunindo tudo em um ZIP…"):
+                                result = build_batch_button_art_png_zip(
+                                    batch_target_ids,
+                                    spec,
+                                    dpi=batch_png_dpi,
+                                    progress_callback=lambda current, total, name, stage, percent: progress_bar.progress(
+                                        percent / 100,
+                                        text=f"Preparando download · {percent}% · {name} ({current}/{total})",
+                                    ),
+                                )
+                            if result.get("errors"):
+                                st.session_state.pop("batch_png_zip_export", None)
+                                st.warning(
+                                    "O ZIP não foi criado porque uma ou mais artes não puderam ser exportadas. "
+                                    "Confira os detalhes e tente novamente."
+                                )
+                                with st.expander("Detalhes da preparação do ZIP", expanded=True):
+                                    for error in result["errors"]:
+                                        st.error(error)
+                            elif result.get("bytes"):
+                                export_signature = _batch_png_export_signature(
+                                    batch_target_ids, spec, batch_png_dpi
+                                )
+                                st.session_state["batch_png_zip_export"] = {
+                                    "signature": export_signature,
+                                    "bytes": result["bytes"],
+                                    "name": result["name"],
+                                    "count": result["count"],
+                                    "dpi": batch_png_dpi,
+                                }
+                                progress_bar.progress(1.0, text=f"Download preparado · {result['count']} PNG(s) · 100%")
+                        except Exception as exc:
+                            st.session_state.pop("batch_png_zip_export", None)
+                            st.error(f"Não foi possível preparar o ZIP: {str(exc) or 'erro inesperado.'}")
+
+                    current_export_signature = _batch_png_export_signature(
+                        batch_target_ids, spec, batch_png_dpi
+                    ) if selected_count else ""
+                    cached_batch_zip = st.session_state.get("batch_png_zip_export")
+                    if (
+                        cached_batch_zip
+                        and cached_batch_zip.get("signature") == current_export_signature
+                        and cached_batch_zip.get("dpi") == batch_png_dpi
+                    ):
+                        st.caption(
+                            f"{cached_batch_zip['count']} PNG(s) preparados em {cached_batch_zip['dpi']} DPI. "
+                            "A seleção permanece marcada no Pool."
+                        )
+                        st.download_button(
+                            f"⬇️ BAIXAR ZIP · {cached_batch_zip['count']} PNG(s)",
+                            data=cached_batch_zip["bytes"],
+                            file_name=cached_batch_zip["name"],
+                            mime="application/zip",
+                            type="primary",
+                            use_container_width=True,
+                            key="download_batch_png_zip",
+                        )
+                    elif selected_count:
+                        st.caption("Após preparar o download, o botão para baixar o arquivo ZIP aparecerá aqui.")
 
 
             if batch_auto_expand:
