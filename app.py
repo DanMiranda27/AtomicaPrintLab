@@ -5649,6 +5649,7 @@ def build_button_art_png(
     return buffer.getvalue(), artwork.size
 
 
+# Exportação em lote usa o mesmo renderizador físico do PNG individual.
 def _batch_png_export_signature(item_ids: list[int], spec: ButtonSpec, dpi: int) -> str:
     """Identifica exatamente a seleção, resolução e edição usadas no ZIP preparado."""
     selected_ids = {int(value) for value in item_ids}
