@@ -7106,16 +7106,11 @@ def main():
     brand.apply_theme()
     st.markdown(
         """<style>
-        /* O painel lateral recebe foco para permitir rolagem pelas setas do teclado.
-           Evita a moldura cinza do foco no contêiner de rolagem, sem remover
-           os indicadores de foco dos botões, links e campos interativos. */
-        [data-testid="stSidebar"]:focus,
-        [data-testid="stSidebar"]:focus-visible,
-        [data-testid="stSidebarContent"]:focus,
-        [data-testid="stSidebarContent"]:focus-visible,
-        [data-testid="stSidebarUserContent"]:focus,
-        [data-testid="stSidebarUserContent"]:focus-visible {
-          outline: none !important;
+        /* O Streamlit desenha um anel de foco dentro da área rolável principal
+           quando ela recebe foco de teclado. Removemos somente esse contorno
+           decorativo, preservando os indicadores de foco dos controles. */
+        [data-testid="stMain"]:focus-visible::before {
+          content: none !important;
           box-shadow: none !important;
         }
 
