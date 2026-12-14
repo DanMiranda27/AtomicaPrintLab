@@ -72,9 +72,9 @@ jobs:
 
           # Compile and run an integration test that activates the COM class,
           # initializes it with a real IStream and asks it for a thumbnail.
-          $testSource = Join-Path $env:GITHUB_WORKSPACE "windows\\atp-thumbnail\\Test-AtpThumbnailProvider.cs"
+          $testSource = Join-Path $env:GITHUB_WORKSPACE "windows\atp-thumbnail\Test-AtpThumbnailProvider.cs"
           $testExe = Join-Path $env:RUNNER_TEMP "Test-AtpThumbnailProvider.exe"
-          $compiler = Join-Path $env:WINDIR "Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe"
+          $compiler = Join-Path $env:WINDIR "Microsoft.NET\\Framework64\v4.0.30319\csc.exe"
           & $compiler /nologo /platform:x64 /optimize+ "/out:$testExe" /reference:System.dll /reference:System.Drawing.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll $testSource
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $testExe)) {
             throw "Compilation of the ATP thumbnail integration test failed."
