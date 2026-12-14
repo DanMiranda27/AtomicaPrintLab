@@ -73,7 +73,7 @@ jobs:
           foreach ($valueName in $registered.GetValueNames()) {
             Write-Host ("COM registration {0} = {1}" -f $valueName, $registered.GetValue($valueName))
           }
-          $providerDll = Join-Path $env:LOCALAPPDATA "Atômica Print Lab\\ATP Preview\\AtpThumbnailProvider.dll"
+          $providerDll = Join-Path $env:LOCALAPPDATA "AtomicaPrintLab\\ATPPreview\\AtpThumbnailProvider.dll"
           Write-Host ("Provider DLL exists: " + (Test-Path -LiteralPath $providerDll))
 
           # Compile and run an integration test that activates the COM class,
