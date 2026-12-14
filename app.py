@@ -20,6 +20,7 @@ import io
 import json
 import math
 import re
+import tempfile
 import zipfile
 from dataclasses import dataclass, replace
 from typing import Literal
@@ -1468,7 +1469,7 @@ PROJECT_ARCHIVE_NAME = "atomica_print_lab_project.atlp"  # compatibilidade com P
 PROJECT_MANIFEST_NAME = "manifest.json"
 PROJECT_SCHEMA_VERSION = 1
 PROJECT_MAX_UNCOMPRESSED_BYTES = 500 * 1024 * 1024
-PROJECT_MAX_UPLOAD_BYTES = 190 * 1024 * 1024
+PROJECT_MAX_UPLOAD_BYTES = 450 * 1024 * 1024
 PROJECT_MAX_ITEMS = 5000
 SHEET_FOOTER_MIN_MARGIN_MM = 4.5
 
@@ -1596,7 +1597,9 @@ def build_atomica_project_archive(artwork_items, settings, project_name="Projeto
         "settings": _json_safe(settings),
         "items": [],
     }
-    buffer = io.BytesIO()
+    # O ZIP é montado em arquivo temporário, evitando manter todo o pacote
+    # crescendo dentro de um BytesIO na RAM durante a gravação dos ativos.
+    buffer = tempfile.TemporaryFile(mode="w+b")
     asset_cache: dict[str, str] = {}
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
         if cover_image is not None:
@@ -1642,12 +1645,17 @@ def build_atomica_project_archive(artwork_items, settings, project_name="Projeto
             compresslevel=1,
         )
 
-    payload = buffer.getvalue()
-    if len(payload) > PROJECT_MAX_UPLOAD_BYTES:
+    buffer.seek(0, io.SEEK_END)
+    archive_size = buffer.tell()
+    if archive_size > PROJECT_MAX_UPLOAD_BYTES:
+        buffer.close()
         raise ValueError(
-            "O projeto ficou maior que 190 MB e ultrapassa o limite de reenvio do aplicativo. "
-            "Remova artes que não fazem parte deste trabalho ou salve-as em projetos separados."
+            "O projeto ficou maior que 450 MB, limite atual de exportação do aplicativo. "
+            "Divida o trabalho em projetos menores para manter a exportação e a reabertura estáveis."
         )
+    buffer.seek(0)
+    payload = buffer.read()
+    buffer.close()
     return payload
 
 
@@ -1695,7 +1703,7 @@ def restore_atomica_project_from_archive(project_bytes: bytes) -> dict:
     if not isinstance(project_bytes, bytes) or not project_bytes:
         raise ValueError("O arquivo de projeto está vazio.")
     if len(project_bytes) > PROJECT_MAX_UPLOAD_BYTES:
-        raise ValueError("O arquivo de projeto ultrapassa o limite de 190 MB do aplicativo.")
+        raise ValueError("O arquivo de projeto ultrapassa o limite de 450 MB do aplicativo.")
     try:
         with zipfile.ZipFile(io.BytesIO(project_bytes), "r") as archive:
             infos = archive.infolist()
