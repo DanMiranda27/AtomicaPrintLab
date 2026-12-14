@@ -76,8 +76,10 @@ class TestAtpThumbnailProvider
             Type comType = Type.GetTypeFromCLSID(new Guid(ProviderClsid), true);
             comObject = Activator.CreateInstance(comType);
 
-            var initializer = (IInitializeWithStream)comObject;
             var provider = (IThumbnailProvider)comObject;
+            Console.WriteLine("IThumbnailProvider QueryInterface: OK");
+            var initializer = (IInitializeWithStream)comObject;
+            Console.WriteLine("IInitializeWithStream QueryInterface: OK");
             initializer.Initialize(fileStream, 0);
             WTS_ALPHATYPE alpha;
             provider.GetThumbnail(256, out bitmapHandle, out alpha);
