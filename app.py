@@ -1600,7 +1600,7 @@ def build_atomica_project_archive(artwork_items, settings, project_name="Projeto
     asset_cache: dict[str, str] = {}
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
         if cover_image is not None:
-            if not isinstance(cover_image, bytes) or not cover_image.startswith(b"\\x89PNG\\r\\n\\x1a\\n"):
+            if not isinstance(cover_image, bytes) or not cover_image.startswith(bytes.fromhex("89504e470d0a1a0a")):
                 raise ValueError("A capa do projeto precisa ser uma imagem PNG válida.")
             if len(cover_image) > 12 * 1024 * 1024:
                 raise ValueError("A capa do projeto excede o limite de 12 MB.")
@@ -1725,7 +1725,7 @@ def restore_atomica_project_from_archive(project_bytes: bytes) -> dict:
                 if cover_info.file_size > 12 * 1024 * 1024:
                     raise ValueError("A capa do projeto excede o limite de 12 MB.")
                 cover_image = archive.read("cover.png")
-                if not cover_image.startswith(b"\\x89PNG\\r\\n\\x1a\\n"):
+                if not cover_image.startswith(bytes.fromhex("89504e470d0a1a0a")):
                     raise ValueError("A capa armazenada no projeto não é um PNG válido.")
                 total_bytes += len(cover_image)
             for record in records:
