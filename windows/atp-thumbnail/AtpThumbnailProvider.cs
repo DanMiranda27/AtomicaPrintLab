@@ -143,7 +143,7 @@ namespace AtomicaPrintLab.Shell
         {
             get
             {
-                STATSTG stat;
+                System.Runtime.InteropServices.ComTypes.STATSTG stat;
                 _stream.Stat(out stat, 1);
                 return stat.cbSize;
             }
