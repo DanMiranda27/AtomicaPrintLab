@@ -79,7 +79,8 @@ class TestAtpThumbnailProvider
             var initializer = (IInitializeWithStream)comObject;
             var provider = (IThumbnailProvider)comObject;
             initializer.Initialize(fileStream, 0);
-            provider.GetThumbnail(256, out bitmapHandle, out WTS_ALPHATYPE alpha);
+            WTS_ALPHATYPE alpha;
+            provider.GetThumbnail(256, out bitmapHandle, out alpha);
 
             if (bitmapHandle == IntPtr.Zero)
                 throw new InvalidOperationException("O provedor não retornou um HBITMAP.");
