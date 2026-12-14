@@ -93,9 +93,27 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $testExe)) {
             throw "Compilation of the ATP thumbnail integration test failed."
           }
-          & $testExe
-          if ($LASTEXITCODE -ne 0) {
-            throw "The ATP thumbnail provider failed its COM integration test."
+          # GitHub-hosted Windows runners execute this job with an administrative
+          # token. On such a token, COM may ignore HKCU class registrations.
+          # Mirror the CLSID to HKLM only for this isolated activation test.
+          # The installer itself remains per-user and never writes to HKLM.
+          $providerClsid = "{A8C1F891-EB70-4BB1-8A7C-6ABF27D90A61}"
+          $userClsidKey = "HKCU:\Software\Classes\CLSID\$providerClsid"
+          $machineClsidKey = "HKLM:\Software\Classes\CLSID\$providerClsid"
+          if (Test-Path -LiteralPath $machineClsidKey) {
+            throw "Unexpected pre-existing machine COM registration for the ATP provider."
+          }
+          Copy-Item -LiteralPath $userClsidKey -Destination "HKLM:\Software\Classes\CLSID" -Recurse -Force
+          try {
+            & $testExe
+            if ($LASTEXITCODE -ne 0) {
+              throw "The ATP thumbnail provider failed its COM integration test."
+            }
+          }
+          finally {
+            if (Test-Path -LiteralPath $machineClsidKey) {
+              Remove-Item -LiteralPath $machineClsidKey -Recurse -Force
+            }
           }
 
           & (Join-Path $dist "Uninstall-AtpPreview.ps1")
