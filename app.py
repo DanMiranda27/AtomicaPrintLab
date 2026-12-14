@@ -7512,29 +7512,6 @@ def main():
             key="download_button_template_svg_a4",
         )
 
-        with st.expander("🪟 Miniaturas de projetos .ATP no Windows", expanded=False):
-            st.caption(
-                "Instale o complemento para exibir a capa dos projetos .ATP "
-                "diretamente no Explorador de Arquivos do Windows."
-            )
-            st.link_button(
-                "⬇️ Baixar instalador para Windows",
-                "https://github.com/DanMiranda27/AtomicaPrintLab/releases/download/atp-preview-latest/ATP-Windows-Preview-Installer.zip",
-                use_container_width=True,
-            )
-            st.markdown(
-                "**Como instalar**\n"
-                "1. Extraia o arquivo ZIP.\n"
-                "2. Execute Instalar-preview-ATP.bat.\n"
-                "3. Feche e abra novamente o Explorador de Arquivos.\n"
-                "4. Use ícones médios, grandes ou extragrandes."
-            )
-            st.caption(
-                "Compatível com Windows 64 bits. O pacote inclui "
-                "Remover-preview-ATP.bat para desinstalar o complemento. "
-                "A instalação é feita somente para o usuário atual."
-            )
-
     # Estado das configurações da folha é lido antes do Pool, pois capacidade e
     # preenchimento dependem da orientação, margens e disposição. Os widgets são
     # renderizados mais abaixo, ao lado do canvas, mas seus valores persistem no
@@ -9255,6 +9232,29 @@ def main():
                 _remove_atomica_project_export_file(stored_atp)
                 st.session_state.pop("_atp_project_export", None)
                 st.info("O projeto mudou ou o arquivo temporário não está mais disponível. Prepare um novo arquivo .atp para baixar as alterações.")
+
+            with st.expander("🪟 Miniaturas .ATP no Windows", expanded=False):
+                st.caption(
+                    "Baixe o complemento para visualizar a capa dos seus projetos .atp "
+                    "diretamente no Explorador de Arquivos do Windows."
+                )
+                st.link_button(
+                    "⬇️ Baixar complemento de miniaturas para Windows",
+                    "https://github.com/DanMiranda27/AtomicaPrintLab/releases/download/atp-preview-latest/ATP-Windows-Preview-Installer.zip",
+                    use_container_width=True,
+                )
+                st.markdown(
+                    "**Instalação**\n"
+                    "1. Extraia o arquivo ZIP.\n"
+                    "2. Execute Instalar-preview-ATP.bat.\n"
+                    "3. Feche e abra novamente o Explorador de Arquivos.\n"
+                    "4. Selecione ícones médios, grandes ou extragrandes."
+                )
+                st.caption(
+                    "Requer Windows 64 bits. O pacote também inclui "
+                    "Remover-preview-ATP.bat. A instalação é feita apenas para "
+                    "o usuário atual e não altera o programa padrão para abrir arquivos .atp."
+                )
 
         with st.container(border=True, key="sheet_canvas_panel"):
             brand.section_title(None, "PRÉVIA DA FOLHA", brand.MAGENTA)
