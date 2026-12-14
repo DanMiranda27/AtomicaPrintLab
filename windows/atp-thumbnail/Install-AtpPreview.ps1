@@ -41,7 +41,7 @@ try {
 
     # O Shell do Windows exige modelo Apartment para manipuladores de extensão.
     # O RegAsm costuma registrar classes .NET como Both; corrigimos explicitamente.
-    $inprocKey = "HKCU:\\Software\\Classes\\CLSID\\$providerClsid\\InprocServer32"
+    $inprocKey = "HKCU:\Software\Classes\CLSID\$providerClsid\InprocServer32"
     if (-not (Test-Path -LiteralPath $inprocKey)) {
         throw "O registro COM do provedor ATP não criou a chave InprocServer32."
     }
