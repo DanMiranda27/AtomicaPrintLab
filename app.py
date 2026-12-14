@@ -9012,12 +9012,6 @@ def main():
             )
             stored_atp = st.session_state.get("_atp_project_export")
             if stored_atp and stored_atp.get("signature") == atp_signature:
-                if stored_atp.get("cover_image"):
-                    st.image(
-                        stored_atp["cover_image"],
-                        caption=f"Capa do projeto · {stored_atp.get('project_name') or 'Projeto sem título'}",
-                        width=240,
-                    )
                 st.download_button(
                     f"⬇️ Baixar projeto .atp ({len(stored_atp['bytes']) / 1e6:.1f} MB)",
                     stored_atp["bytes"],
