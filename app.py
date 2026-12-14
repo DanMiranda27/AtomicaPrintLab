@@ -1590,7 +1590,7 @@ def build_atomica_project_archive(artwork_items, settings, project_name="Projeto
         "format": "atomica-print-lab-project",
         "container_format": "atp",
         "schema_version": PROJECT_SCHEMA_VERSION,
-        "app_version": "3.44.0",
+        "app_version": "3.43.0",
         "created_by": "Atômica Print Lab",
         "project_name": sanitize_atomica_project_filename(project_name),
         "settings": _json_safe(settings),
@@ -9012,6 +9012,12 @@ def main():
             )
             stored_atp = st.session_state.get("_atp_project_export")
             if stored_atp and stored_atp.get("signature") == atp_signature:
+                if stored_atp.get("cover_image"):
+                    st.image(
+                        stored_atp["cover_image"],
+                        caption=f"Capa do projeto · {stored_atp.get('project_name') or 'Projeto sem título'}",
+                        width=240,
+                    )
                 st.download_button(
                     f"⬇️ Baixar projeto .atp ({len(stored_atp['bytes']) / 1e6:.1f} MB)",
                     stored_atp["bytes"],
