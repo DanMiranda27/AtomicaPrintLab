@@ -836,7 +836,7 @@ def recommend_mixed_layout(page_w, page_h, specs, quantities):
 # ----------------------------------------------------------------------------
 
 
-@st.cache_data(show_spinner=False, hash_funcs={bytes: lambda _value: 0})
+@st.cache_data(show_spinner=False, max_entries=8, hash_funcs={bytes: lambda _value: 0})
 def _load_image_cached(image_digest: str, data: bytes) -> Image.Image:
     """Decodifica uma imagem uma única vez por fingerprint SHA-256."""
     with Image.open(io.BytesIO(data)) as source:
@@ -1514,7 +1514,11 @@ def sanitize_atomica_project_filename(project_name: str) -> str:
 
 
 def build_atomica_project_cover(artwork_items, settings) -> bytes:
-    """Renderiza a primeira página real da folha como capa PNG do projeto."""
+    """Renderiza a primeira página real da folha como capa PNG do projeto.
+
+    Decodifica somente as imagens que efetivamente aparecem na primeira página.
+    O Pool pode conter milhares de artes, mas a capa tem capacidade limitada.
+    """
     size_key = str(settings.get("size_key") or "44 mm")
     base_spec = BUTTONS.get(size_key, BUTTONS["44 mm"])
     spec = replace(base_spec, cut=_clamp_cut_diameter(settings.get("cut_diameter", base_spec.cut), base_spec))
@@ -1527,12 +1531,19 @@ def build_atomica_project_cover(artwork_items, settings) -> bytes:
     if not positions:
         raise ValueError("Não foi possível montar a capa: os bottons não cabem na folha.")
 
-    page_items = []
+    # A capa representa somente a primeira folha. Não carregue imagens de artes
+    # que ficariam em páginas seguintes: em Pools grandes isso podia decodificar
+    # centenas de bitmaps de alta resolução e esgotar a memória do Streamlit.
+    first_page_items = []
+    remaining_slots = len(positions)
     for index, source in enumerate(artwork_items or []):
+        if remaining_slots <= 0:
+            break
         edit = dict(source.get("edit") or {})
         image_bytes = source.get("image") or source.get("original_image")
         if not isinstance(image_bytes, bytes) or not image_bytes:
             continue
+
         image_digest = str(source.get("image_digest") or hashlib.sha256(image_bytes).hexdigest())
         background_bytes = edit.get("background_image_bytes")
         background_digest = hashlib.sha256(background_bytes).hexdigest() if background_bytes else ""
@@ -1541,9 +1552,9 @@ def build_atomica_project_cover(artwork_items, settings) -> bytes:
         background_color = "#FFFFFF" if background_label == "Sem preenchimento" else str(
             edit.get("blur_base_color" if background_mode == "blur" else "background", "#FFFFFF")
         )
-        page_items.append({
+
+        item = {
             "id": int(source.get("id", index + 1)),
-            "qty": max(1, int(source.get("qty", 1) or 1)),
             "spec": spec,
             "img": load_image(image_bytes, image_digest=image_digest),
             "zoom": float(edit.get("zoom", 1.0)),
@@ -1554,17 +1565,22 @@ def build_atomica_project_cover(artwork_items, settings) -> bytes:
             "blur_mm": float(edit.get("blur_strength", 0.5)),
             "bg": background_color,
             "background_image": load_image(background_bytes, image_digest=background_digest) if background_bytes else None,
-        })
-    if not page_items:
+        }
+        try:
+            quantity = max(1, int(source.get("qty", 1) or 1))
+        except (TypeError, ValueError):
+            quantity = 1
+        copies = min(quantity, remaining_slots)
+        first_page_items.extend([item] * copies)
+        remaining_slots -= copies
+
+    if not first_page_items:
         raise ValueError("Não há imagens válidas para gerar a capa do projeto.")
 
-    first_page_items = []
-    for item in page_items:
-        remaining = len(positions) - len(first_page_items)
-        if remaining <= 0:
-            break
-        first_page_items.extend([item] * min(item["qty"], remaining))
-    placements = [(index, point[0], point[1]) for index, point in enumerate(positions[:len(first_page_items)])]
+    placements = [
+        (index, point[0], point[1])
+        for index, point in enumerate(positions[:len(first_page_items)])
+    ]
     cover = render_mixed_sheet_preview(
         first_page_items, placements, page_w, page_h, guides=tuple(settings.get("guides") or ()),
         footer_margin_mm=margin,
