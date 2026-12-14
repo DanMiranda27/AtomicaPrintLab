@@ -45,6 +45,37 @@ jobs:
           Copy-Item "windows\atp-thumbnail\Remover-preview-ATP.bat" $dist
           Copy-Item "windows\atp-thumbnail\LEIA-ME.txt" $dist
 
+
+      - name: Test per-user install and uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dist = Join-Path $env:GITHUB_WORKSPACE "dist-atp-preview"
+          & (Join-Path $dist "Install-AtpPreview.ps1")
+
+          $clsid = "HKCU:\Software\Classes\CLSID\{A8C1F891-EB70-4BB1-8A7C-6ABF27D90A61}\InprocServer32"
+          $extension = "HKCU:\Software\Classes\.atp\ShellEx\{E357FCCD-A995-4576-B01F-234630154E96}"
+          if (-not (Test-Path -LiteralPath $clsid)) {
+            throw "Per-user COM registration was not created."
+          }
+          if (-not (Test-Path -LiteralPath $extension)) {
+            throw "The .atp thumbnail association was not created."
+          }
+          $server = (Get-Item -LiteralPath $clsid).GetValue("")
+          if ($server -ne "mscoree.dll") {
+            throw "Unexpected COM in-process server registration: $server"
+          }
+
+          & (Join-Path $dist "Uninstall-AtpPreview.ps1")
+          if ((Test-Path -LiteralPath $clsid) -or (Test-Path -LiteralPath $extension)) {
+            throw "The per-user thumbnail registration was not fully removed."
+          }
+
+      - name: Package installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dist = Join-Path $env:GITHUB_WORKSPACE "dist-atp-preview"
           Compress-Archive -Path (Join-Path $dist "*") -DestinationPath (Join-Path $env:GITHUB_WORKSPACE "ATP-Windows-Preview-Installer.zip") -Force
 
       - name: Upload installer package
