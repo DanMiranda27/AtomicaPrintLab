@@ -2,10 +2,8 @@ $ErrorActionPreference = "Stop"
 
 $providerClsid = "{A8C1F891-EB70-4BB1-8A7C-6ABF27D90A61}"
 $thumbnailIid = "{E357FCCD-A995-4576-B01F-234630154E96}"
-$assemblyName = "AtpThumbnailProvider, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null"
-$className = "AtomicaPrintLab.Shell.AtpThumbnailProvider"
 $frameworkDir = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319"
-$mscoree = Join-Path $frameworkDir "mscoree.dll"
+$regasm = Join-Path $frameworkDir "RegAsm.exe"
 
 if (-not [Environment]::Is64BitOperatingSystem) {
     throw "O provedor de miniaturas ATP requer Windows 64 bits."
@@ -15,7 +13,7 @@ $sourceDll = Join-Path $PSScriptRoot "AtpThumbnailProvider.dll"
 if (-not (Test-Path -LiteralPath $sourceDll)) {
     throw "AtpThumbnailProvider.dll não foi encontrado. Extraia todos os arquivos do pacote antes de instalar."
 }
-if (-not (Test-Path -LiteralPath $mscoree)) {
+if (-not (Test-Path -LiteralPath $regasm)) {
     throw ".NET Framework 4.x não foi encontrado neste Windows."
 }
 
@@ -23,19 +21,27 @@ $installDir = Join-Path $env:LOCALAPPDATA "Atômica Print Lab\ATP Preview"
 New-Item -ItemType Directory -Path $installDir -Force | Out-Null
 $installedDll = Join-Path $installDir "AtpThumbnailProvider.dll"
 Copy-Item -LiteralPath $sourceDll -Destination $installedDll -Force
-$codeBase = ([Uri]$installedDll).AbsoluteUri
 
-# Registro COM por usuário: não exige privilégios de administrador e não altera
-# o aplicativo padrão associado à extensão .atp.
-$clsidKey = "HKCU:\Software\Classes\CLSID\$providerClsid"
-$inprocKey = Join-Path $clsidKey "InprocServer32"
-New-Item -Path $inprocKey -Force | Out-Null
-Set-Item -Path $inprocKey -Value "mscoree.dll"
-New-ItemProperty -Path $inprocKey -Name "ThreadingModel" -Value "Both" -PropertyType String -Force | Out-Null
-New-ItemProperty -Path $inprocKey -Name "Class" -Value $className -PropertyType String -Force | Out-Null
-New-ItemProperty -Path $inprocKey -Name "Assembly" -Value $assemblyName -PropertyType String -Force | Out-Null
-New-ItemProperty -Path $inprocKey -Name "RuntimeVersion" -Value "v4.0.30319" -PropertyType String -Force | Out-Null
-New-ItemProperty -Path $inprocKey -Name "CodeBase" -Value $codeBase -PropertyType String -Force | Out-Null
+# O RegAsm gera os valores COM corretos para ativação pelo CLR. Em vez de
+# gravar em HKCR/HKLM, convertemos as chaves para HKCU\Software\Classes.
+$tempReg = Join-Path $env:TEMP ("AtpPreview-" + [Guid]::NewGuid().ToString("N") + ".reg")
+try {
+    & $regasm /nologo /codebase "/regfile:$tempReg" $installedDll
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $tempReg)) {
+        throw "Não foi possível preparar o registro COM do provedor ATP."
+    }
+
+    $regText = Get-Content -LiteralPath $tempReg -Raw
+    $regText = $regText.Replace("HKEY_CLASSES_ROOT", "HKEY_CURRENT_USER\Software\Classes")
+    Set-Content -LiteralPath $tempReg -Value $regText -Encoding Unicode
+    & reg.exe import $tempReg | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "O Windows não aceitou o registro COM do provedor ATP."
+    }
+}
+finally {
+    Remove-Item -LiteralPath $tempReg -Force -ErrorAction SilentlyContinue
+}
 
 $extensionKeys = @(
     "HKCU:\Software\Classes\.atp\ShellEx\$thumbnailIid",
