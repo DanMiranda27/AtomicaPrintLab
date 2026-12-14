@@ -7512,6 +7512,29 @@ def main():
             key="download_button_template_svg_a4",
         )
 
+        with st.expander("🪟 Miniaturas de projetos .ATP no Windows", expanded=False):
+            st.caption(
+                "Instale o complemento para exibir a capa dos projetos .ATP "
+                "diretamente no Explorador de Arquivos do Windows."
+            )
+            st.link_button(
+                "⬇️ Baixar instalador para Windows",
+                "https://github.com/DanMiranda27/AtomicaPrintLab/releases/download/atp-preview-latest/ATP-Windows-Preview-Installer.zip",
+                use_container_width=True,
+            )
+            st.markdown(
+                "**Como instalar**\n"
+                "1. Extraia o arquivo ZIP.\n"
+                "2. Execute Instalar-preview-ATP.bat.\n"
+                "3. Feche e abra novamente o Explorador de Arquivos.\n"
+                "4. Use ícones médios, grandes ou extragrandes."
+            )
+            st.caption(
+                "Compatível com Windows 64 bits. O pacote inclui "
+                "Remover-preview-ATP.bat para desinstalar o complemento. "
+                "A instalação é feita somente para o usuário atual."
+            )
+
     # Estado das configurações da folha é lido antes do Pool, pois capacidade e
     # preenchimento dependem da orientação, margens e disposição. Os widgets são
     # renderizados mais abaixo, ao lado do canvas, mas seus valores persistem no
