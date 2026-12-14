@@ -73,8 +73,16 @@ jobs:
           foreach ($valueName in $registered.GetValueNames()) {
             Write-Host ("COM registration {0} = {1}" -f $valueName, $registered.GetValue($valueName))
           }
-          $providerDll = Join-Path $env:LOCALAPPDATA "AtomicaPrintLab\\ATPPreview\\AtpThumbnailProvider.dll"
+          $codeBase = [string]$registered.GetValue("CodeBase")
+          $providerDll = ([System.Uri]$codeBase).LocalPath
+          Write-Host ("Provider DLL path: " + $providerDll)
           Write-Host ("Provider DLL exists: " + (Test-Path -LiteralPath $providerDll))
+          if (-not (Test-Path -LiteralPath $providerDll)) {
+            throw "The COM CodeBase points to a missing provider DLL."
+          }
+          $loadedAssembly = [System.Reflection.Assembly]::LoadFrom($providerDll)
+          Write-Host ("Direct CLR assembly load: " + $loadedAssembly.FullName)
+          Write-Host ("Provider class found: " + [bool]($loadedAssembly.GetType("AtomicaPrintLab.Shell.AtpThumbnailProvider", $false, $false)))
 
           # Compile and run an integration test that activates the COM class,
           # initializes it with a real IStream and asks it for a thumbnail.
