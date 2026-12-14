@@ -1652,6 +1652,25 @@ def build_atomica_project_archive(artwork_items, settings, project_name="Projeto
                     _project_asset_path(archive, background_bytes, asset_cache)
                     if background_bytes else None
                 )
+
+                # Guarda a miniatura já usada pelo Pool. Ao reabrir o projeto,
+                # não será necessário decodificar novamente a imagem original
+                # somente para reconstruir a prévia pequena da lista.
+                thumbnail_url = str(item.get("thumbnail_data_url") or "")
+                thumbnail_prefix = "data:image/png;base64,"
+                thumbnail_bytes = b""
+                if thumbnail_url.startswith(thumbnail_prefix):
+                    try:
+                        thumbnail_bytes = base64.b64decode(
+                            thumbnail_url.split(",", 1)[1], validate=True
+                        )
+                    except (ValueError, TypeError):
+                        thumbnail_bytes = b""
+                if not thumbnail_bytes.startswith(bytes.fromhex("89504e470d0a1a0a")):
+                    thumbnail_bytes = base64.b64decode(
+                        _encode_pool_thumbnail(image_bytes, 96).split(",", 1)[1]
+                    )
+                thumbnail_path = _project_asset_path(archive, thumbnail_bytes, asset_cache)
                 manifest["items"].append({
                     "id": item_id,
                     "name": str(item.get("name") or f"Arte {index + 1}"),
@@ -1661,6 +1680,7 @@ def build_atomica_project_archive(artwork_items, settings, project_name="Projeto
                     "image_digest": hashlib.sha256(image_bytes).hexdigest(),
                     "original_image_digest": hashlib.sha256(original_bytes).hexdigest(),
                     "background_image_path": background_path,
+                    "thumbnail_path": thumbnail_path,
                     "edit": _json_safe(edit),
                 })
             archive.writestr(
@@ -1748,14 +1768,31 @@ def attach_atomica_project(pdf_bytes: bytes, project_archive: bytes) -> bytes:
     return output.getvalue()
 
 
-def restore_atomica_project_from_archive(project_bytes: bytes) -> dict:
-    """Valida e reconstrói o conteúdo de um pacote .atp ou .atlp."""
-    if not isinstance(project_bytes, bytes) or not project_bytes:
+def restore_atomica_project_from_archive(project_source, progress_callback=None) -> dict:
+    """Valida e reconstrói um pacote .atp/.atlp a partir de bytes ou arquivo seekable."""
+    if isinstance(project_source, bytes):
+        if not project_source:
+            raise ValueError("O arquivo de projeto está vazio.")
+        source_size = len(project_source)
+        archive_source = io.BytesIO(project_source)
+    elif hasattr(project_source, "read") and hasattr(project_source, "seek"):
+        archive_source = project_source
+        try:
+            archive_source.seek(0, io.SEEK_END)
+            source_size = archive_source.tell()
+            archive_source.seek(0)
+        except (OSError, ValueError, AttributeError) as exc:
+            raise ValueError("Não foi possível acessar o arquivo de projeto enviado.") from exc
+    else:
+        raise ValueError("O arquivo de projeto está vazio ou em formato inválido.")
+    if source_size < 1:
         raise ValueError("O arquivo de projeto está vazio.")
-    if len(project_bytes) > PROJECT_MAX_UPLOAD_BYTES:
+    if source_size > PROJECT_MAX_UPLOAD_BYTES:
         raise ValueError("O arquivo de projeto ultrapassa o limite de 450 MB do aplicativo.")
     try:
-        with zipfile.ZipFile(io.BytesIO(project_bytes), "r") as archive:
+        if progress_callback:
+            progress_callback("Lendo a estrutura do projeto…", 0, 1)
+        with zipfile.ZipFile(archive_source, "r") as archive:
             infos = archive.infolist()
             if len(infos) > (PROJECT_MAX_ITEMS * 3 + 2):
                 raise ValueError("O projeto contém um número excessivo de arquivos internos.")
@@ -1776,7 +1813,7 @@ def restore_atomica_project_from_archive(project_bytes: bytes) -> dict:
             if not isinstance(records, list) or not records or len(records) > PROJECT_MAX_ITEMS:
                 raise ValueError("O projeto não contém uma lista válida de artes.")
 
-            restored, total_bytes, blob_cache = [], 0, {}
+            restored, total_bytes, blob_cache, digest_cache = [], 0, {}, {}
             cover_image = None
             if "cover.png" in names:
                 cover_info = archive.getinfo("cover.png")
@@ -1786,9 +1823,10 @@ def restore_atomica_project_from_archive(project_bytes: bytes) -> dict:
                 if not cover_image.startswith(bytes.fromhex("89504e470d0a1a0a")):
                     raise ValueError("A capa armazenada no projeto não é um PNG válido.")
                 total_bytes += len(cover_image)
-            for record in records:
+            progress_step = max(1, len(records) // 80)
+            for record_index, record in enumerate(records):
                 blobs = {}
-                for key in ("image_path", "original_image_path", "background_image_path"):
+                for key in ("image_path", "original_image_path", "background_image_path", "thumbnail_path"):
                     path = record.get(key)
                     if not path:
                         continue
@@ -1802,6 +1840,8 @@ def restore_atomica_project_from_archive(project_bytes: bytes) -> dict:
                         info = archive.getinfo(path)
                         if info.file_size < 1:
                             raise ValueError("O projeto contém uma imagem vazia.")
+                        if key == "thumbnail_path" and info.file_size > 512 * 1024:
+                            raise ValueError("Uma miniatura do projeto excede o limite permitido.")
                         total_bytes += int(info.file_size)
                         if total_bytes > PROJECT_MAX_UNCOMPRESSED_BYTES:
                             raise ValueError("O projeto excede o limite de 500 MB para restauração.")
@@ -1814,8 +1854,14 @@ def restore_atomica_project_from_archive(project_bytes: bytes) -> dict:
                     raise ValueError("O projeto não contém a imagem atual e a original de uma das artes.")
                 image_bytes = blobs[image_path]
                 original_bytes = blobs[original_path]
-                image_digest = hashlib.sha256(image_bytes).hexdigest()
-                original_digest = hashlib.sha256(original_bytes).hexdigest()
+                # Calcula SHA-256 apenas uma vez por ativo único. Em artes sem
+                # edição, imagem atual e original apontam para o mesmo ativo.
+                if image_path not in digest_cache:
+                    digest_cache[image_path] = hashlib.sha256(image_bytes).hexdigest()
+                if original_path not in digest_cache:
+                    digest_cache[original_path] = hashlib.sha256(original_bytes).hexdigest()
+                image_digest = digest_cache[image_path]
+                original_digest = digest_cache[original_path]
                 expected_image_digest = str(record.get("image_digest") or image_digest)
                 expected_original_digest = str(record.get("original_image_digest") or original_digest)
                 if expected_image_digest != image_digest or expected_original_digest != original_digest:
@@ -1824,6 +1870,13 @@ def restore_atomica_project_from_archive(project_bytes: bytes) -> dict:
                 edit = dict(record.get("edit") or {})
                 bg_path = record.get("background_image_path")
                 edit["background_image_bytes"] = blobs.get(bg_path) if bg_path else None
+                thumbnail_path = record.get("thumbnail_path")
+                thumbnail_bytes = blobs.get(thumbnail_path) if thumbnail_path else None
+                thumbnail_url = None
+                if thumbnail_bytes:
+                    if not thumbnail_bytes.startswith(bytes.fromhex("89504e470d0a1a0a")):
+                        raise ValueError("Uma miniatura armazenada no projeto não é um PNG válido.")
+                    thumbnail_url = "data:image/png;base64," + base64.b64encode(thumbnail_bytes).decode("ascii")
                 restored.append({
                     "id": int(record.get("id", len(restored) + 1)),
                     "name": str(record.get("name") or f"Arte {len(restored) + 1}"),
@@ -1831,9 +1884,20 @@ def restore_atomica_project_from_archive(project_bytes: bytes) -> dict:
                     "image_digest": image_digest,
                     "original_image": original_bytes,
                     "original_image_digest": original_digest,
+                    "thumbnail_data_url": thumbnail_url,
                     "qty": max(1, min(2000, int(record.get("qty", 1) or 1))),
                     "edit": edit,
                 })
+                if progress_callback and (
+                    record_index == 0
+                    or (record_index + 1) % progress_step == 0
+                    or record_index + 1 == len(records)
+                ):
+                    progress_callback(
+                        "Validando imagens…",
+                        record_index + 1,
+                        len(records),
+                    )
             if not restored:
                 raise ValueError("O arquivo não contém artes recuperáveis no projeto.")
             return {
@@ -1848,11 +1912,23 @@ def restore_atomica_project_from_archive(project_bytes: bytes) -> dict:
         raise ValueError("Não foi possível ler o arquivo .atp. O arquivo pode estar incompleto ou corrompido.") from exc
 
 
-def restore_atomica_project_from_atp(project_bytes: bytes) -> dict:
-    """Reconhece o formato .atp e delega a validação do pacote interno."""
-    if not isinstance(project_bytes, bytes) or not project_bytes.startswith(b"PK"):
+def restore_atomica_project_from_atp(project_source, progress_callback=None) -> dict:
+    """Reconhece o formato .atp e valida sem copiar o arquivo inteiro para RAM."""
+    if isinstance(project_source, bytes):
+        if not project_source.startswith(b"PK"):
+            raise ValueError("O arquivo selecionado não parece ser um projeto .atp válido.")
+    elif hasattr(project_source, "read") and hasattr(project_source, "seek"):
+        try:
+            project_source.seek(0)
+            signature = project_source.read(2)
+            project_source.seek(0)
+        except (OSError, ValueError, AttributeError) as exc:
+            raise ValueError("Não foi possível acessar o arquivo .atp enviado.") from exc
+        if signature != b"PK":
+            raise ValueError("O arquivo selecionado não parece ser um projeto .atp válido.")
+    else:
         raise ValueError("O arquivo selecionado não parece ser um projeto .atp válido.")
-    return restore_atomica_project_from_archive(project_bytes)
+    return restore_atomica_project_from_archive(project_source, progress_callback=progress_callback)
 
 
 def restore_atomica_project_from_pdf(pdf_bytes: bytes) -> dict:
@@ -1938,8 +2014,29 @@ def _apply_pending_atomica_project_restore() -> None:
     guides = set(settings.get("guides") or ["cut"])
     for guide in GUIDES:
         st.session_state[f"guide_single_{guide.key}"] = guide.key in guides
+    missing_thumbnails = [item for item in items if not item.get("thumbnail_data_url")]
+    if missing_thumbnails:
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        thumb_progress = st.progress(0, text="Preparando miniaturas do projeto…")
+        try:
+            with ThreadPoolExecutor(max_workers=min(2, len(missing_thumbnails))) as executor:
+                futures = {
+                    executor.submit(_encode_pool_thumbnail, item["image"], 96): item
+                    for item in missing_thumbnails
+                }
+                completed_thumbnails = 0
+                for future in as_completed(futures):
+                    item = futures[future]
+                    item["thumbnail_data_url"] = future.result()
+                    completed_thumbnails += 1
+                    thumb_progress.progress(
+                        completed_thumbnails / len(missing_thumbnails),
+                        text=f"Preparando miniaturas… {completed_thumbnails}/{len(missing_thumbnails)}",
+                    )
+        finally:
+            thumb_progress.empty()
     for item in items:
-        item.setdefault("thumbnail_data_url", thumbnail_data_url(item["image_digest"], item["image"]))
         item.setdefault("original_image", item["image"])
         item.setdefault("original_image_digest", item["image_digest"])
     st.session_state["artwork_items"] = items
@@ -7560,17 +7657,34 @@ def main():
                 else:
                     uploaded_project = project_uploads[0]
                     project_name = str(getattr(uploaded_project, "name", "")).lower()
+                    restore_progress = None
                     try:
-                        project_bytes = uploaded_project.getvalue()
                         if project_name.endswith(".atp"):
-                            restored_project = restore_atomica_project_from_atp(project_bytes)
+                            uploaded_project.seek(0)
+                            restore_progress = st.progress(0, text="Abrindo projeto…")
+
+                            def _report_atp_restore_progress(message, current, total):
+                                if restore_progress is not None:
+                                    restore_progress.progress(
+                                        min(1.0, max(0.0, current / max(1, total))),
+                                        text=message,
+                                    )
+
+                            restored_project = restore_atomica_project_from_atp(
+                                uploaded_project,
+                                progress_callback=_report_atp_restore_progress,
+                            )
+                            restore_progress.empty()
                         else:
+                            project_bytes = uploaded_project.getvalue()
                             if not project_bytes.startswith(b"%PDF-"):
                                 raise ValueError("O arquivo selecionado não parece ser um PDF válido.")
                             restored_project = restore_atomica_project_from_pdf(project_bytes)
                         st.session_state["_pending_atomica_project_restore"] = restored_project
                         st.rerun(scope="app")
                     except Exception as exc:
+                        if restore_progress is not None:
+                            restore_progress.empty()
                         st.toast(str(exc) or "Não foi possível reabrir este projeto.", icon="⚠️")
             else:
                 added_ids = []
