@@ -17,7 +17,7 @@ if (-not (Test-Path -LiteralPath $regasm)) {
     throw ".NET Framework 4.x não foi encontrado neste Windows."
 }
 
-$installDir = Join-Path $env:LOCALAPPDATA "Atômica Print Lab\ATP Preview"
+$installDir = Join-Path $env:LOCALAPPDATA "AtomicaPrintLab\ATPPreview"
 New-Item -ItemType Directory -Path $installDir -Force | Out-Null
 $installedDll = Join-Path $installDir "AtpThumbnailProvider.dll"
 Copy-Item -LiteralPath $sourceDll -Destination $installedDll -Force
