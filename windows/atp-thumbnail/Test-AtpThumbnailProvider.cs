@@ -11,7 +11,8 @@ using System.Runtime.InteropServices.ComTypes;
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IInitializeWithStream
 {
-    void Initialize(IStream stream, uint mode);
+    [PreserveSig]
+    int Initialize(IStream stream, uint mode);
 }
 
 [ComImport]
@@ -19,7 +20,8 @@ interface IInitializeWithStream
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IThumbnailProvider
 {
-    void GetThumbnail(uint cx, out IntPtr bitmap, out WTS_ALPHATYPE alpha);
+    [PreserveSig]
+    int GetThumbnail(uint cx, out IntPtr bitmap, out WTS_ALPHATYPE alpha);
 }
 
 enum WTS_ALPHATYPE
@@ -80,9 +82,11 @@ class TestAtpThumbnailProvider
             Console.WriteLine("IThumbnailProvider QueryInterface: OK");
             var initializer = (IInitializeWithStream)comObject;
             Console.WriteLine("IInitializeWithStream QueryInterface: OK");
-            initializer.Initialize(fileStream, 0);
+            int initializeHr = initializer.Initialize(fileStream, 0);
+            Marshal.ThrowExceptionForHR(initializeHr);
             WTS_ALPHATYPE alpha;
-            provider.GetThumbnail(256, out bitmapHandle, out alpha);
+            int thumbnailHr = provider.GetThumbnail(256, out bitmapHandle, out alpha);
+            Marshal.ThrowExceptionForHR(thumbnailHr);
 
             if (bitmapHandle == IntPtr.Zero)
                 throw new InvalidOperationException("O provedor não retornou um HBITMAP.");
