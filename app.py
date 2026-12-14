@@ -7106,6 +7106,19 @@ def main():
     brand.apply_theme()
     st.markdown(
         """<style>
+        /* O painel lateral recebe foco para permitir rolagem pelas setas do teclado.
+           Evita a moldura cinza do foco no contêiner de rolagem, sem remover
+           os indicadores de foco dos botões, links e campos interativos. */
+        [data-testid="stSidebar"]:focus,
+        [data-testid="stSidebar"]:focus-visible,
+        [data-testid="stSidebarContent"]:focus,
+        [data-testid="stSidebarContent"]:focus-visible,
+        [data-testid="stSidebarUserContent"]:focus,
+        [data-testid="stSidebarUserContent"]:focus-visible {
+          outline: none !important;
+          box-shadow: none !important;
+        }
+
         /* Responsividade global: evita colunas estreitas e controles cortados em telas táteis. */
         @media (max-width: 1024px) {
           html, body, .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {
