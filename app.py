@@ -1794,7 +1794,7 @@ def restore_atomica_project_from_archive(project_source, progress_callback=None)
             progress_callback("Lendo a estrutura do projeto…", 0, 1)
         with zipfile.ZipFile(archive_source, "r") as archive:
             infos = archive.infolist()
-            if len(infos) > (PROJECT_MAX_ITEMS * 3 + 2):
+            if len(infos) > (PROJECT_MAX_ITEMS * 4 + 2):
                 raise ValueError("O projeto contém um número excessivo de arquivos internos.")
             names = {info.filename for info in infos}
             if PROJECT_MANIFEST_NAME not in names:
