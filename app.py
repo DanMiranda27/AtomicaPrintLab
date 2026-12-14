@@ -1500,7 +1500,85 @@ def _project_asset_path(archive, data: bytes, cache: dict[str, str]) -> str:
     return path
 
 
-def build_atomica_project_archive(artwork_items, settings) -> bytes:
+
+
+def sanitize_atomica_project_filename(project_name: str) -> str:
+    """Normaliza o nome informado para uso seguro como nome de arquivo .atp."""
+    value = str(project_name or "").strip()
+    for char in '\\/:*?"<>|':
+        value = value.replace(char, "-")
+    value = " ".join(value.split()).strip(" .")
+    return value[:120] or "Projeto sem título"
+
+
+def build_atomica_project_cover(artwork_items, settings) -> bytes:
+    """Renderiza a primeira página real da folha como capa PNG do projeto."""
+    size_key = str(settings.get("size_key") or "44 mm")
+    base_spec = BUTTONS.get(size_key, BUTTONS["44 mm"])
+    spec = replace(base_spec, cut=_clamp_cut_diameter(settings.get("cut_diameter", base_spec.cut), base_spec))
+    page_w = float(settings.get("page_w", 210.0))
+    page_h = float(settings.get("page_h", 297.0))
+    margin = float(settings.get("margin_mm", 5.0))
+    gap = float(settings.get("gap_mm", 3.0))
+    mode = "hex" if str(settings.get("layout_label", "Grade")).startswith("Hexagonal") else "grid"
+    positions = compute_layout(page_w, page_h, spec.cut, margin, gap, mode)
+    if not positions:
+        raise ValueError("Não foi possível montar a capa: os bottons não cabem na folha.")
+
+    page_items = []
+    for index, source in enumerate(artwork_items or []):
+        edit = dict(source.get("edit") or {})
+        image_bytes = source.get("image") or source.get("original_image")
+        if not isinstance(image_bytes, bytes) or not image_bytes:
+            continue
+        image_digest = str(source.get("image_digest") or hashlib.sha256(image_bytes).hexdigest())
+        background_bytes = edit.get("background_image_bytes")
+        background_digest = hashlib.sha256(background_bytes).hexdigest() if background_bytes else ""
+        background_label = str(edit.get("background_mode", "Cor sólida"))
+        background_mode = "blur" if background_label == "Imagem desfocada" else "color"
+        background_color = "#FFFFFF" if background_label == "Sem preenchimento" else str(
+            edit.get("blur_base_color" if background_mode == "blur" else "background", "#FFFFFF")
+        )
+        page_items.append({
+            "id": int(source.get("id", index + 1)),
+            "qty": max(1, int(source.get("qty", 1) or 1)),
+            "spec": spec,
+            "img": load_image(image_bytes, image_digest=image_digest),
+            "zoom": float(edit.get("zoom", 1.0)),
+            "off_x": float(edit.get("offset_x", 0.0)),
+            "off_y": float(edit.get("offset_y", 0.0)),
+            "fit_mode": str(edit.get("fit_basis_mode", "cut")),
+            "background_mode": background_mode,
+            "blur_mm": float(edit.get("blur_strength", 0.5)),
+            "bg": background_color,
+            "background_image": load_image(background_bytes, image_digest=background_digest) if background_bytes else None,
+        })
+    if not page_items:
+        raise ValueError("Não há imagens válidas para gerar a capa do projeto.")
+
+    first_page_items = []
+    for item in page_items:
+        remaining = len(positions) - len(first_page_items)
+        if remaining <= 0:
+            break
+        first_page_items.extend([item] * min(item["qty"], remaining))
+    placements = [(index, point[0], point[1]) for index, point in enumerate(positions[:len(first_page_items)])]
+    cover = render_mixed_sheet_preview(
+        first_page_items, placements, page_w, page_h, guides=tuple(settings.get("guides") or ()),
+        footer_margin_mm=margin,
+    )
+    output = io.BytesIO()
+    cover.save(output, format="PNG", optimize=True)
+    cover_bytes = output.getvalue()
+    if len(cover_bytes) > 12 * 1024 * 1024:
+        cover.thumbnail((1200, 1700), Image.Resampling.LANCZOS)
+        output = io.BytesIO()
+        cover.save(output, format="PNG", optimize=True)
+        cover_bytes = output.getvalue()
+    return cover_bytes
+
+
+def build_atomica_project_archive(artwork_items, settings, project_name="Projeto sem título", cover_image=None) -> bytes:
     """Gera um .atp independente com Pool, originais, fundos e parâmetros."""
     items = list(artwork_items or [])
     if not items:
@@ -1514,12 +1592,19 @@ def build_atomica_project_archive(artwork_items, settings) -> bytes:
         "schema_version": PROJECT_SCHEMA_VERSION,
         "app_version": "3.43.0",
         "created_by": "Atômica Print Lab",
+        "project_name": sanitize_atomica_project_filename(project_name),
         "settings": _json_safe(settings),
         "items": [],
     }
     buffer = io.BytesIO()
     asset_cache: dict[str, str] = {}
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+        if cover_image is not None:
+            if not isinstance(cover_image, bytes) or not cover_image.startswith(bytes.fromhex("89504e470d0a1a0a")):
+                raise ValueError("A capa do projeto precisa ser uma imagem PNG válida.")
+            if len(cover_image) > 12 * 1024 * 1024:
+                raise ValueError("A capa do projeto excede o limite de 12 MB.")
+            archive.writestr("cover.png", cover_image, compress_type=zipfile.ZIP_DEFLATED, compresslevel=3)
         for index, item in enumerate(items):
             item_id = int(item.get("id", index + 1))
             image_bytes = item.get("image") or item.get("original_image")
@@ -1566,7 +1651,7 @@ def build_atomica_project_archive(artwork_items, settings) -> bytes:
     return payload
 
 
-def atomica_project_export_signature(artwork_items, settings) -> str:
+def atomica_project_export_signature(artwork_items, settings, project_name="Projeto sem título") -> str:
     """Assinatura leve para não oferecer um .atp antigo após alterações no projeto."""
     summary = []
     for item in artwork_items or []:
@@ -1581,7 +1666,11 @@ def atomica_project_export_signature(artwork_items, settings) -> str:
             "background_digest": hashlib.sha256(background_bytes).hexdigest() if background_bytes else "",
             "edit": _json_safe(edit),
         })
-    payload = {"settings": _json_safe(settings), "items": summary}
+    payload = {
+        "project_name": sanitize_atomica_project_filename(project_name),
+        "settings": _json_safe(settings),
+        "items": summary,
+    }
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -1630,6 +1719,15 @@ def restore_atomica_project_from_archive(project_bytes: bytes) -> dict:
                 raise ValueError("O projeto não contém uma lista válida de artes.")
 
             restored, total_bytes, blob_cache = [], 0, {}
+            cover_image = None
+            if "cover.png" in names:
+                cover_info = archive.getinfo("cover.png")
+                if cover_info.file_size > 12 * 1024 * 1024:
+                    raise ValueError("A capa do projeto excede o limite de 12 MB.")
+                cover_image = archive.read("cover.png")
+                if not cover_image.startswith(bytes.fromhex("89504e470d0a1a0a")):
+                    raise ValueError("A capa armazenada no projeto não é um PNG válido.")
+                total_bytes += len(cover_image)
             for record in records:
                 blobs = {}
                 for key in ("image_path", "original_image_path", "background_image_path"):
@@ -1680,7 +1778,12 @@ def restore_atomica_project_from_archive(project_bytes: bytes) -> dict:
                 })
             if not restored:
                 raise ValueError("O arquivo não contém artes recuperáveis no projeto.")
-            return {"settings": manifest.get("settings") or {}, "items": restored}
+            return {
+                "settings": manifest.get("settings") or {},
+                "items": restored,
+                "project_name": sanitize_atomica_project_filename(manifest.get("project_name") or "Projeto sem título"),
+                "cover_image": cover_image,
+            }
     except ValueError:
         raise
     except (zipfile.BadZipFile, json.JSONDecodeError, KeyError, TypeError, OSError) as exc:
@@ -1718,6 +1821,9 @@ def _apply_pending_atomica_project_restore() -> None:
     if not isinstance(pending, dict):
         return
     settings, items = pending.get("settings") or {}, pending.get("items") or []
+    st.session_state["atp_project_name"] = sanitize_atomica_project_filename(
+        pending.get("project_name") or "Projeto sem título"
+    )
     size_key = str(settings.get("size_key") or "44 mm")
     if size_key not in BUTTONS:
         size_key = "44 mm"
@@ -8831,7 +8937,7 @@ def main():
 
         project_shape_name = "quadrado" if spec.shape == "square" else "redondo"
         project_size_name = f"{spec.size:g}x{spec.size:g}mm" if spec.shape == "square" else f"{spec.size:g}mm"
-        project_name = f"atomica_projeto_{project_shape_name}_{project_size_name}_{len(st.session_state.get('artwork_items', []))}artes.atp"
+        st.session_state.setdefault("atp_project_name", "Projeto sem título")
         project_settings = {
             "size_key": size_key,
             "shape": spec.shape,
@@ -8858,8 +8964,16 @@ def main():
             brand.section_title(None, "SALVAR PROJETO", brand.CYAN)
             st.caption(
                 "Salve um arquivo .atp para continuar editando depois. Ele preserva o Pool, "
-                "as imagens originais, os fundos e as configurações, sem gerar uma folha PDF."
+                "as imagens originais, os fundos, as configurações e uma capa da primeira página."
             )
+            project_display_name = st.text_input(
+                "Nome do projeto",
+                key="atp_project_name",
+                max_chars=120,
+                placeholder="Ex.: Coleção Harry Potter",
+                help="Esse nome será salvo dentro do projeto e usado no nome do arquivo .atp.",
+            )
+            project_file_name = sanitize_atomica_project_filename(project_display_name) + ".atp"
             if st.button(
                 "Preparar arquivo de projeto (.atp)",
                 disabled=not bool(st.session_state.get("artwork_items")),
@@ -8871,14 +8985,22 @@ def main():
                     _commit_artwork_editor_state(int(selected_for_save))
                 try:
                     with st.spinner("Compactando o projeto e organizando os arquivos…"):
-                        atp_bytes = build_atomica_project_archive(
+                        project_cover = build_atomica_project_cover(
                             st.session_state["artwork_items"], project_settings
+                        )
+                        atp_bytes = build_atomica_project_archive(
+                            st.session_state["artwork_items"],
+                            project_settings,
+                            project_name=project_display_name,
+                            cover_image=project_cover,
                         )
                     st.session_state["_atp_project_export"] = {
                         "bytes": atp_bytes,
-                        "name": project_name,
+                        "name": project_file_name,
+                        "project_name": sanitize_atomica_project_filename(project_display_name),
+                        "cover_image": project_cover,
                         "signature": atomica_project_export_signature(
-                            st.session_state["artwork_items"], project_settings
+                            st.session_state["artwork_items"], project_settings, project_display_name
                         ),
                     }
                     st.toast("Arquivo de projeto preparado. Agora você pode baixá-lo.", icon="✅")
@@ -8886,10 +9008,16 @@ def main():
                     st.toast(str(exc) or "Não foi possível preparar o arquivo .atp.", icon="⚠️")
 
             atp_signature = atomica_project_export_signature(
-                st.session_state.get("artwork_items", []), project_settings
+                st.session_state.get("artwork_items", []), project_settings, project_display_name
             )
             stored_atp = st.session_state.get("_atp_project_export")
             if stored_atp and stored_atp.get("signature") == atp_signature:
+                if stored_atp.get("cover_image"):
+                    st.image(
+                        stored_atp["cover_image"],
+                        caption=f"Capa do projeto · {stored_atp.get('project_name') or 'Projeto sem título'}",
+                        width=240,
+                    )
                 st.download_button(
                     f"⬇️ Baixar projeto .atp ({len(stored_atp['bytes']) / 1e6:.1f} MB)",
                     stored_atp["bytes"],
