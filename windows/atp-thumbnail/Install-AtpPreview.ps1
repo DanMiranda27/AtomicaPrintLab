@@ -45,7 +45,18 @@ try {
     if (-not (Test-Path -LiteralPath $inprocKey)) {
         throw "O registro COM do provedor ATP não criou a chave InprocServer32."
     }
+
+    # Algumas versões do RegAsm /regfile não preservam o CodeBase na importação
+    # para HKCU. Gravamos explicitamente os metadados do CLR para que a ativação
+    # COM encontre a DLL instalada no perfil deste usuário.
+    $assemblyFullName = [System.Reflection.AssemblyName]::GetAssemblyName($installedDll).FullName
+    $codeBase = ([System.Uri]$installedDll).AbsoluteUri
+    Set-Item -LiteralPath $inprocKey -Value "mscoree.dll"
     Set-ItemProperty -LiteralPath $inprocKey -Name "ThreadingModel" -Value "Apartment"
+    Set-ItemProperty -LiteralPath $inprocKey -Name "Class" -Value "AtomicaPrintLab.Shell.AtpThumbnailProvider"
+    Set-ItemProperty -LiteralPath $inprocKey -Name "Assembly" -Value $assemblyFullName
+    Set-ItemProperty -LiteralPath $inprocKey -Name "RuntimeVersion" -Value "v4.0.30319"
+    Set-ItemProperty -LiteralPath $inprocKey -Name "CodeBase" -Value $codeBase
 }
 finally {
     Remove-Item -LiteralPath $tempReg -Force -ErrorAction SilentlyContinue
