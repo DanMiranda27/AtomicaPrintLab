@@ -77,8 +77,14 @@ namespace AtomicaPrintLab.Shell
                         return unchecked((int)0x80004005);
 
                     using (Stream coverStream = cover.Open())
-                    using (Image image = Image.FromStream(coverStream, false, true))
+                    using (var pngBuffer = new MemoryStream())
                     {
+                        // A entrada ZIP usa um stream deflate não seekable. GDI+
+                        // precisa de um stream seekable; a capa já tem limite de 12 MB.
+                        coverStream.CopyTo(pngBuffer);
+                        pngBuffer.Position = 0;
+                        using (Image image = Image.FromStream(pngBuffer, false, true))
+                        {
                         int requested = (int)Math.Max(32U, Math.Min(cx, 1024U));
                         double scale = Math.Min(
                             (double)requested / Math.Max(1, image.Width),
@@ -101,6 +107,7 @@ namespace AtomicaPrintLab.Shell
                             // de canal alfa no HBITMAP retornado ao Explorer.
                             phbmp = bitmap.GetHbitmap(Color.White);
                             pdwAlpha = WTS_ALPHATYPE.WTSAT_RGB;
+                        }
                         }
                     }
                 }
