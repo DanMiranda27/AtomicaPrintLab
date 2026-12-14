@@ -854,7 +854,7 @@ def load_image(data: bytes, bg_hex: str = "#FFFFFF", image_digest: str | None = 
     return _load_image_cached(digest, data)
 
 
-@st.cache_data(show_spinner=False, max_entries=32, hash_funcs={bytes: lambda _value: 0})
+@st.cache_data(show_spinner=False, max_entries=16, hash_funcs={bytes: lambda _value: 0})
 def load_image_preview(image_digest: str, data: bytes, max_side: int = 1250) -> Image.Image:
     """Decodifica uma versão leve para tela, sem reduzir o arquivo original de produção."""
     limit = max(256, int(max_side))
@@ -1556,7 +1556,7 @@ def build_atomica_project_cover(artwork_items, settings) -> bytes:
         item = {
             "id": int(source.get("id", index + 1)),
             "spec": spec,
-            "img": load_image(image_bytes, image_digest=image_digest),
+            "img": load_image_preview(image_digest, image_bytes, max_side=1000),
             "zoom": float(edit.get("zoom", 1.0)),
             "off_x": float(edit.get("offset_x", 0.0)),
             "off_y": float(edit.get("offset_y", 0.0)),
@@ -1564,7 +1564,7 @@ def build_atomica_project_cover(artwork_items, settings) -> bytes:
             "background_mode": background_mode,
             "blur_mm": float(edit.get("blur_strength", 0.5)),
             "bg": background_color,
-            "background_image": load_image(background_bytes, image_digest=background_digest) if background_bytes else None,
+            "background_image": load_image_preview(background_digest, background_bytes, max_side=1000) if background_bytes else None,
         }
         try:
             quantity = max(1, int(source.get("qty", 1) or 1))
