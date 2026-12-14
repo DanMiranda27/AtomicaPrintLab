@@ -22,6 +22,7 @@ import math
 import re
 import tempfile
 import zipfile
+from pathlib import Path
 from dataclasses import dataclass, replace
 from typing import Literal
 
@@ -1579,7 +1580,7 @@ def build_atomica_project_cover(artwork_items, settings) -> bytes:
     return cover_bytes
 
 
-def build_atomica_project_archive(artwork_items, settings, project_name="Projeto sem título", cover_image=None) -> bytes:
+def build_atomica_project_archive(artwork_items, settings, project_name="Projeto sem título", cover_image=None) -> str:
     """Gera um .atp independente com Pool, originais, fundos e parâmetros."""
     items = list(artwork_items or [])
     if not items:
@@ -1597,53 +1598,80 @@ def build_atomica_project_archive(artwork_items, settings, project_name="Projeto
         "settings": _json_safe(settings),
         "items": [],
     }
-    # O ZIP é montado em arquivo temporário, evitando manter todo o pacote
-    # crescendo dentro de um BytesIO na RAM durante a gravação dos ativos.
-    buffer = tempfile.TemporaryFile(mode="w+b")
+    # O ZIP é montado diretamente em um arquivo temporário nomeado.
+    # Assim, o pacote não precisa ser convertido em bytes nem duplicado na sessão
+    # antes do clique em baixar.
+    buffer = tempfile.NamedTemporaryFile(
+        mode="w+b",
+        suffix=".atp",
+        prefix="atomica_print_lab_",
+        delete=False,
+    )
+    archive_path = buffer.name
     asset_cache: dict[str, str] = {}
-    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
-        if cover_image is not None:
-            if not isinstance(cover_image, bytes) or not cover_image.startswith(bytes.fromhex("89504e470d0a1a0a")):
-                raise ValueError("A capa do projeto precisa ser uma imagem PNG válida.")
-            if len(cover_image) > 12 * 1024 * 1024:
-                raise ValueError("A capa do projeto excede o limite de 12 MB.")
-            archive.writestr("cover.png", cover_image, compress_type=zipfile.ZIP_DEFLATED, compresslevel=3)
-        for index, item in enumerate(items):
-            item_id = int(item.get("id", index + 1))
-            image_bytes = item.get("image") or item.get("original_image")
-            original_bytes = item.get("original_image") or image_bytes
-            if not isinstance(image_bytes, bytes) or not image_bytes:
-                raise ValueError(f"A arte {index + 1} não possui uma imagem válida para salvar.")
-            if not isinstance(original_bytes, bytes) or not original_bytes:
-                raise ValueError(f"A imagem original da arte {index + 1} não está disponível.")
-
-            image_path = _project_asset_path(archive, image_bytes, asset_cache)
-            original_path = _project_asset_path(archive, original_bytes, asset_cache)
-            edit = dict(item.get("edit") or {})
-            background_bytes = edit.pop("background_image_bytes", None)
-            if background_bytes is not None and not isinstance(background_bytes, bytes):
-                raise ValueError(f"O fundo personalizado da arte {index + 1} possui formato inválido.")
-            background_path = (
-                _project_asset_path(archive, background_bytes, asset_cache)
-                if background_bytes else None
+    try:
+        with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+            if cover_image is not None:
+                if not isinstance(cover_image, bytes) or not cover_image.startswith(bytes.fromhex("89504e470d0a1a0a")):
+                    raise ValueError("A capa do projeto precisa ser uma imagem PNG válida.")
+                if len(cover_image) > 12 * 1024 * 1024:
+                    raise ValueError("A capa do projeto excede o limite de 12 MB.")
+                archive.writestr("cover.png", cover_image, compress_type=zipfile.ZIP_DEFLATED, compresslevel=3)
+            for index, item in enumerate(items):
+                item_id = int(item.get("id", index + 1))
+                image_bytes = item.get("image") or item.get("original_image")
+                original_bytes = item.get("original_image") or image_bytes
+                if not isinstance(image_bytes, bytes) or not image_bytes:
+                    raise ValueError(f"A arte {index + 1} não possui uma imagem válida para salvar.")
+                if not isinstance(original_bytes, bytes) or not original_bytes:
+                    raise ValueError(f"A imagem original da arte {index + 1} não está disponível.")
+    
+                image_path = _project_asset_path(archive, image_bytes, asset_cache)
+                original_path = _project_asset_path(archive, original_bytes, asset_cache)
+                edit = dict(item.get("edit") or {})
+                background_bytes = edit.pop("background_image_bytes", None)
+                if background_bytes is not None and not isinstance(background_bytes, bytes):
+                    raise ValueError(f"O fundo personalizado da arte {index + 1} possui formato inválido.")
+                background_path = (
+                    _project_asset_path(archive, background_bytes, asset_cache)
+                    if background_bytes else None
+                )
+                manifest["items"].append({
+                    "id": item_id,
+                    "name": str(item.get("name") or f"Arte {index + 1}"),
+                    "qty": max(1, min(2000, int(item.get("qty", 1) or 1))),
+                    "image_path": image_path,
+                    "original_image_path": original_path,
+                    "image_digest": hashlib.sha256(image_bytes).hexdigest(),
+                    "original_image_digest": hashlib.sha256(original_bytes).hexdigest(),
+                    "background_image_path": background_path,
+                    "edit": _json_safe(edit),
+                })
+            archive.writestr(
+                PROJECT_MANIFEST_NAME,
+                json.dumps(manifest, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+                compress_type=zipfile.ZIP_DEFLATED,
+                compresslevel=1,
             )
-            manifest["items"].append({
-                "id": item_id,
-                "name": str(item.get("name") or f"Arte {index + 1}"),
-                "qty": max(1, min(2000, int(item.get("qty", 1) or 1))),
-                "image_path": image_path,
-                "original_image_path": original_path,
-                "image_digest": hashlib.sha256(image_bytes).hexdigest(),
-                "original_image_digest": hashlib.sha256(original_bytes).hexdigest(),
-                "background_image_path": background_path,
-                "edit": _json_safe(edit),
-            })
-        archive.writestr(
-            PROJECT_MANIFEST_NAME,
-            json.dumps(manifest, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
-            compress_type=zipfile.ZIP_DEFLATED,
-            compresslevel=1,
-        )
+        buffer.flush()
+        buffer.seek(0, io.SEEK_END)
+        archive_size = buffer.tell()
+        if archive_size > PROJECT_MAX_UPLOAD_BYTES:
+            raise ValueError(
+                "O projeto ficou maior que 450 MB, limite atual de exportação do aplicativo. "
+                "Divida o trabalho em projetos menores para manter a exportação e a reabertura estáveis."
+            )
+        return archive_path
+    except Exception:
+        buffer.close()
+        try:
+            Path(archive_path).unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    finally:
+        if not buffer.closed:
+            buffer.close()
 
     buffer.seek(0, io.SEEK_END)
     archive_size = buffer.tell()
@@ -1657,6 +1685,25 @@ def build_atomica_project_archive(artwork_items, settings, project_name="Projeto
     payload = buffer.read()
     buffer.close()
     return payload
+
+
+def _make_atomica_project_download_callable(archive_path: str):
+    """Abre o arquivo somente quando o usuário inicia o download."""
+    def _open_archive():
+        return open(archive_path, "rb")
+    return _open_archive
+
+
+def _remove_atomica_project_export_file(export_state):
+    """Remove um arquivo temporário de exportação que deixou de ser necessário."""
+    if not isinstance(export_state, dict):
+        return
+    archive_path = export_state.get("path")
+    if archive_path:
+        try:
+            Path(archive_path).unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def atomica_project_export_signature(artwork_items, settings, project_name="Projeto sem título") -> str:
@@ -7472,7 +7519,7 @@ def main():
                 "Selecione imagens ou um projeto Atômica Print Lab (.atp)",
                 type=["png", "jpg", "jpeg", "webp", "pdf", "atp"],
                 accept_multiple_files=True,
-                max_upload_size=200,
+                max_upload_size=450,
                 key=f"artwork_file_uploader_{upload_revision}",
                 help=(
                     "Imagens são adicionadas individualmente. Um arquivo .atp recupera o Pool completo e as configurações do projeto. "
@@ -9013,19 +9060,22 @@ def main():
                 selected_for_save = st.session_state.get("artwork_selected_id")
                 if selected_for_save is not None:
                     _commit_artwork_editor_state(int(selected_for_save))
+                atp_path = None
                 try:
                     with st.spinner("Compactando o projeto e organizando os arquivos…"):
                         project_cover = build_atomica_project_cover(
                             st.session_state["artwork_items"], project_settings
                         )
-                        atp_bytes = build_atomica_project_archive(
+                        atp_path = build_atomica_project_archive(
                             st.session_state["artwork_items"],
                             project_settings,
                             project_name=project_display_name,
                             cover_image=project_cover,
                         )
+                    previous_atp = st.session_state.get("_atp_project_export")
                     st.session_state["_atp_project_export"] = {
-                        "bytes": atp_bytes,
+                        "path": atp_path,
+                        "size": Path(atp_path).stat().st_size,
                         "name": project_file_name,
                         "project_name": sanitize_atomica_project_filename(project_display_name),
                         "cover_image": project_cover,
@@ -9033,26 +9083,38 @@ def main():
                             st.session_state["artwork_items"], project_settings, project_display_name
                         ),
                     }
+                    _remove_atomica_project_export_file(previous_atp)
                     st.toast("Arquivo de projeto preparado. Agora você pode baixá-lo.", icon="✅")
                 except Exception as exc:
+                    if atp_path:
+                        _remove_atomica_project_export_file({"path": atp_path})
                     st.toast(str(exc) or "Não foi possível preparar o arquivo .atp.", icon="⚠️")
 
             atp_signature = atomica_project_export_signature(
                 st.session_state.get("artwork_items", []), project_settings, project_display_name
             )
             stored_atp = st.session_state.get("_atp_project_export")
-            if stored_atp and stored_atp.get("signature") == atp_signature:
+            if (
+                stored_atp
+                and stored_atp.get("signature") == atp_signature
+                and stored_atp.get("path")
+                and Path(stored_atp["path"]).is_file()
+            ):
+                download_path = stored_atp["path"]
                 st.download_button(
-                    f"⬇️ Baixar projeto .atp ({len(stored_atp['bytes']) / 1e6:.1f} MB)",
-                    stored_atp["bytes"],
+                    f"⬇️ Baixar projeto .atp ({stored_atp['size'] / 1e6:.1f} MB)",
+                    data=_make_atomica_project_download_callable(download_path),
                     file_name=stored_atp["name"],
                     mime="application/octet-stream",
                     type="primary",
                     key="download_atomica_atp_project",
                     use_container_width=True,
+                    on_click="ignore",
                 )
             elif stored_atp:
-                st.info("O projeto mudou desde o último arquivo .atp. Prepare um novo arquivo para salvar as alterações.")
+                _remove_atomica_project_export_file(stored_atp)
+                st.session_state.pop("_atp_project_export", None)
+                st.info("O projeto mudou ou o arquivo temporário não está mais disponível. Prepare um novo arquivo .atp para baixar as alterações.")
 
         with st.container(border=True, key="sheet_canvas_panel"):
             brand.section_title(None, "PRÉVIA DA FOLHA", brand.MAGENTA)
