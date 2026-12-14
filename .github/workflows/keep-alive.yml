@@ -5,8 +5,9 @@ on:
     paths:
       - .github/workflows/keep-alive.yml
   schedule:
-    # Solicita a reativação do Streamlit a cada 30 minutos.
-    - cron: "7,37 * * * *"
+    # O Community Cloud hiberna após 12 h sem tráfego.
+    # Frequência de 15 min reduz o risco de uma janela sem visitas.
+    - cron: "*/15 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -14,13 +15,13 @@ permissions:
 
 concurrency:
   group: atomica-print-lab-native-resume
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   keepalive:
-    name: Reativar o Atômica Print Lab
+    name: Reativar e verificar o Atômica Print Lab
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 8
     steps:
       - name: Configurar Python
         uses: actions/setup-python@v5
@@ -30,42 +31,38 @@ jobs:
       - name: Instalar cliente HTTP
         run: python -m pip install --disable-pip-version-check requests
 
-      - name: Solicitar reativação pelo endpoint do Streamlit
+      - name: Solicitar reativação e confirmar resposta real do app
         env:
           APP_URL: https://atomicaprintlab.streamlit.app
         run: |
           python - <<'PY'
           import os
+          import time
           import uuid
           import requests
 
           app_url = os.environ["APP_URL"].rstrip("/")
           session = requests.Session()
           session.headers.update({
-              "User-Agent": "Mozilla/5.0 (compatible; AtomicaPrintLab-KeepAlive/1.0)",
-              "Accept": "application/json, text/plain, */*",
+              "User-Agent": "Mozilla/5.0 (compatible; AtomicaPrintLab-KeepAlive/2.0)",
+              "Accept": "text/html,application/json,text/plain,*/*",
+              "Cache-Control": "no-cache",
+              "Pragma": "no-cache",
           })
 
-          # Nesta implantação, esta rota fornece o token CSRF no cabeçalho,
-          # embora a resposta de status seja HTTP 404.
+          # O endpoint de status fornece o token CSRF usado pelo botão
+          # nativo de retomada do Streamlit.
           csrf_response = session.get(
               f"{app_url}/api/v2/single_app/status",
               timeout=(15, 30),
           )
           csrf_token = csrf_response.headers.get("x-csrf-token")
-
           if not csrf_token:
               raise RuntimeError(
-                  "O Streamlit não forneceu o token CSRF para reativação. "
-                  f"HTTP recebido: {csrf_response.status_code}"
+                  "Não foi possível obter o token CSRF. "
+                  f"HTTP {csrf_response.status_code}."
               )
 
-          print(
-              "Token CSRF recebido do Streamlit "
-              f"(resposta da rota de status: HTTP {csrf_response.status_code})."
-          )
-
-          # Replica a chamada do botão nativo de reativação do Streamlit.
           resume_response = session.post(
               f"{app_url}/api/v2/app/resume",
               headers={
@@ -76,17 +73,53 @@ jobs:
               },
               timeout=(15, 45),
           )
-
-          print(f"Resposta da solicitação de reativação: HTTP {resume_response.status_code}")
-
+          print(f"Solicitação de retomada: HTTP {resume_response.status_code}")
           if resume_response.status_code not in (200, 202, 204):
-              preview = (resume_response.text or "")[:300].replace("\n", " ")
               raise RuntimeError(
-                  "O Streamlit não aceitou a solicitação de reativação. "
-                  f"HTTP {resume_response.status_code}. Resposta: {preview}"
+                  "O Streamlit recusou a retomada: "
+                  f"HTTP {resume_response.status_code}; "
+                  f"{(resume_response.text or '')[:300]}"
               )
 
-          print(
-              "SUCESSO: solicitação de reativação aceita pelo Streamlit."
+          # HTTP 204 no endpoint de retomada não prova que o app iniciou.
+          # Fazemos visitas reais e aguardamos o health check e a página.
+          health_url = f"{app_url}/_stcore/health"
+          sleep_markers = (
+              "this app has gone to sleep",
+              "yes, get this app back up",
+          )
+
+          for attempt in range(1, 19):
+              try:
+                  health = session.get(health_url, timeout=(10, 15))
+                  page = session.get(app_url, timeout=(10, 20))
+                  page_text = (page.text or "").lower()
+
+                  print(
+                      f"Tentativa {attempt}/18 — "
+                      f"health HTTP {health.status_code}; "
+                      f"página HTTP {page.status_code}"
+                  )
+
+                  if (
+                      health.status_code == 200
+                      and page.status_code == 200
+                      and not any(marker in page_text for marker in sleep_markers)
+                  ):
+                      print(
+                          "CONFIRMADO: o endpoint de saúde e a página do "
+                          "Atômica Print Lab responderam após a retomada."
+                      )
+                      raise SystemExit(0)
+
+              except requests.RequestException as exc:
+                  print(f"Tentativa {attempt}/18 ainda aguardando: {exc}")
+
+              time.sleep(10)
+
+          raise RuntimeError(
+              "A solicitação de retomada foi aceita, mas o app não confirmou "
+              "uma resposta saudável em até 3 minutos. Consulte os logs do "
+              "Streamlit Community Cloud."
           )
           PY
