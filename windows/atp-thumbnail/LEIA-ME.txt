@@ -1,0 +1,47 @@
+ATÔMICA PRINT LAB — MINIATURAS DE PROJETOS .ATP NO WINDOWS
+===========================================================
+
+O que este pacote faz
+---------------------
+Instala no perfil do usuário um provedor de miniaturas para o Windows Explorer.
+O provedor lê somente cover.png dentro do arquivo .atp, sem extrair o projeto
+inteiro e sem alterar a associação padrão do arquivo.
+
+Requisitos
+----------
+- Windows 10 ou Windows 11 de 64 bits.
+- .NET Framework 4.8 (já incluído no Windows 10/11 atualizado).
+- Projetos .atp que contenham cover.png na raiz do arquivo ZIP.
+
+Como instalar
+-------------
+1. Baixe e extraia todos os arquivos do pacote ZIP para uma pasta.
+2. Dê dois cliques em "Instalar-preview-ATP.bat".
+3. Feche e abra novamente o Explorador de Arquivos.
+4. No Explorer, selecione Exibir > Ícones médios, grandes ou extragrandes.
+
+Se a miniatura não aparecer
+---------------------------
+- No Explorer, abra Opções > Modo de Exibição e desmarque
+  "Sempre mostrar ícones, nunca miniaturas".
+- O painel de visualização (Alt+P) é diferente da miniatura do ícone.
+- O Windows pode manter miniaturas antigas em cache; feche/reabra o Explorer
+  ou limpe o cache de miniaturas nas Configurações de Armazenamento do Windows.
+- Projetos antigos sem cover.png continuam abrindo no Atômica Print Lab, mas
+  não terão uma miniatura até serem salvos novamente por uma versão que gere capa.
+
+Como remover
+------------
+Execute "Remover-preview-ATP.bat". A remoção afeta somente o usuário atual.
+
+Privacidade e segurança
+-----------------------
+O provedor funciona localmente, sem conexão com a internet. Ele só abre a
+entrada cover.png do ZIP e limita seu tamanho a 12 MB. Não extrai os arquivos
+originais das artes e não modifica o projeto .atp.
+
+Observação
+----------
+O Windows não lê automaticamente uma imagem interna de extensões personalizadas.
+Este pacote registra o provedor IThumbnailProvider usado pelo Explorer. O
+Windows pode levar alguns instantes para atualizar o cache de miniaturas.
