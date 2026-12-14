@@ -14,7 +14,7 @@ foreach ($key in $keys) {
     }
 }
 
-$installDir = Join-Path $env:LOCALAPPDATA "Atômica Print Lab\ATP Preview"
+$installDir = Join-Path $env:LOCALAPPDATA "AtomicaPrintLab\ATPPreview"
 if (Test-Path -LiteralPath $installDir) {
     try {
         Remove-Item -LiteralPath $installDir -Recurse -Force
