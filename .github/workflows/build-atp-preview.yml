@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-thumbnail-provider:
@@ -135,3 +135,38 @@ jobs:
           path: ATP-Windows-Preview-Installer.zip
           if-no-files-found: error
           retention-days: 90
+
+      - name: Publish stable Windows installer release
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "atp-preview-latest"
+          $package = Join-Path $env:GITHUB_WORKSPACE "ATP-Windows-Preview-Installer.zip"
+          $title = "Atômica Print Lab — Preview ATP para Windows"
+          $notes = @"
+          Instalador do provedor de miniaturas para projetos .atp no Windows Explorer.
+
+          Instalação por usuário, sem alterar a associação de abertura dos arquivos.
+          Inclui instalador e removedor. Requer Windows 64 bits.
+          "@
+
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag $package --repo $env:GITHUB_REPOSITORY --title $title --notes $notes --prerelease --target $env:GITHUB_SHA
+            if ($LASTEXITCODE -ne 0) {
+              throw "Não foi possível criar a publicação estável do instalador ATP."
+            }
+          }
+          else {
+            gh release upload $tag $package --repo $env:GITHUB_REPOSITORY --clobber
+            if ($LASTEXITCODE -ne 0) {
+              throw "Não foi possível atualizar o arquivo do instalador ATP na publicação."
+            }
+            gh release edit $tag --repo $env:GITHUB_REPOSITORY --title $title --notes $notes --prerelease
+            if ($LASTEXITCODE -ne 0) {
+              throw "Não foi possível atualizar os detalhes da publicação do instalador ATP."
+            }
+          }
