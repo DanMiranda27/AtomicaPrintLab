@@ -65,10 +65,16 @@ jobs:
           if ($server -ne "mscoree.dll") {
             throw "Unexpected COM in-process server registration: $server"
           }
-          $threading = (Get-Item -LiteralPath $clsid).GetValue("ThreadingModel")
+          $registered = Get-Item -LiteralPath $clsid
+          $threading = $registered.GetValue("ThreadingModel")
           if ($threading -ne "Apartment") {
             throw "The Shell extension must be registered as Apartment, found: $threading"
           }
+          foreach ($valueName in $registered.GetValueNames()) {
+            Write-Host ("COM registration {0} = {1}" -f $valueName, $registered.GetValue($valueName))
+          }
+          $providerDll = Join-Path $env:LOCALAPPDATA "Atômica Print Lab\\ATP Preview\\AtpThumbnailProvider.dll"
+          Write-Host ("Provider DLL exists: " + (Test-Path -LiteralPath $providerDll))
 
           # Compile and run an integration test that activates the COM class,
           # initializes it with a real IStream and asks it for a thumbnail.
