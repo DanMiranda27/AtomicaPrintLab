@@ -44,6 +44,7 @@ namespace AtomicaPrintLab.Shell
     [Guid("A8C1F891-EB70-4BB1-8A7C-6ABF27D90A61")]
     [ProgId("AtomicaPrintLab.AtpThumbnailProvider")]
     [ClassInterface(ClassInterfaceType.None)]
+    [ComDefaultInterface(typeof(IThumbnailProvider))]
     public sealed class AtpThumbnailProvider : IThumbnailProvider, IInitializeWithStream
     {
         private IStream _source;
