@@ -1673,19 +1673,6 @@ def build_atomica_project_archive(artwork_items, settings, project_name="Projeto
         if not buffer.closed:
             buffer.close()
 
-    buffer.seek(0, io.SEEK_END)
-    archive_size = buffer.tell()
-    if archive_size > PROJECT_MAX_UPLOAD_BYTES:
-        buffer.close()
-        raise ValueError(
-            "O projeto ficou maior que 450 MB, limite atual de exportação do aplicativo. "
-            "Divida o trabalho em projetos menores para manter a exportação e a reabertura estáveis."
-        )
-    buffer.seek(0)
-    payload = buffer.read()
-    buffer.close()
-    return payload
-
 
 def _make_atomica_project_download_callable(archive_path: str):
     """Abre o arquivo somente quando o usuário inicia o download."""
