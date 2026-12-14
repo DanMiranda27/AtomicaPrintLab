@@ -134,6 +134,12 @@ MAX_SOURCE_PX = 4000  # lado maior da imagem usada (evita PDFs gigantes)
 PDF_MAX_DPI = 600
 
 # Valores neutros do painel de correção; cada arte mantém seu próprio estado.
+BACKGROUND_REMOVAL_MODELS = {
+    "Geral — fotografias, produtos e objetos": "isnet-general-use",
+    "Anime e ilustrações": "isnet-anime",
+}
+BACKGROUND_REMOVAL_DEFAULT_MODEL = "isnet-general-use"
+
 IMAGE_ADJUSTMENT_DEFAULTS = {
     "white_balance_temperature": 0,  # negativo = frio; positivo = quente
     "white_balance_tint": 0,          # negativo = verde; positivo = magenta
@@ -143,6 +149,7 @@ IMAGE_ADJUSTMENT_DEFAULTS = {
     "hue": 0,                        # graus
     "sharpness": 100,                # percentual
     "remove_background": False,
+    "background_removal_model": BACKGROUND_REMOVAL_DEFAULT_MODEL,
 }
 IMAGE_ADJUSTMENT_FIELDS = tuple(IMAGE_ADJUSTMENT_DEFAULTS)
 
@@ -921,10 +928,15 @@ def prepare_uploaded_artwork(file_name: str, image_bytes: bytes, size: int = 96)
 
 
 @st.cache_resource(show_spinner=False)
-def _get_background_removal_session():
-    """Carrega uma única sessão U²-Net por processo; o modelo é baixado no primeiro uso."""
+def _get_background_removal_session(model_name: str = BACKGROUND_REMOVAL_DEFAULT_MODEL):
+    """Mantém uma sessão ISNet por modelo; os pesos são baixados apenas no primeiro uso."""
     from rembg import new_session
-    return new_session("u2net")
+
+    allowed_models = set(BACKGROUND_REMOVAL_MODELS.values())
+    selected_model = str(model_name or BACKGROUND_REMOVAL_DEFAULT_MODEL)
+    if selected_model not in allowed_models:
+        selected_model = BACKGROUND_REMOVAL_DEFAULT_MODEL
+    return new_session(selected_model)
 
 
 @st.cache_data(show_spinner=False, max_entries=16, hash_funcs={bytes: lambda _value: 0})
@@ -932,6 +944,7 @@ def _process_artwork_image_cached(
     source_digest: str, source_bytes: bytes, remove_background: bool,
     white_balance_temperature: int, white_balance_tint: int, exposure: float,
     contrast: int, saturation: int, hue: int, sharpness: int,
+    background_removal_model: str = BACKGROUND_REMOVAL_DEFAULT_MODEL,
 ) -> bytes:
     """Aplica remoção de fundo e correções não destrutivas sempre sobre a origem."""
     neutral = (
@@ -959,7 +972,9 @@ def _process_artwork_image_cached(
         # opcional do modelo. O iniciar.bat instala o backend CPU automaticamente.
         from rembg import remove
         result = remove(
-            rgba, session=_get_background_removal_session(), decontaminate=True
+            rgba,
+            session=_get_background_removal_session(background_removal_model),
+            decontaminate=True,
         )
         if isinstance(result, bytes):
             with Image.open(io.BytesIO(result)) as opened_result:
@@ -1058,15 +1073,16 @@ def _sync_processed_artwork(item: dict, progress_callback=None) -> None:
                 int(params["white_balance_temperature"]), int(params["white_balance_tint"]),
                 float(params["exposure"]), int(params["contrast"]), int(params["saturation"]),
                 int(params["hue"]), int(params["sharpness"]),
+                str(params["background_removal_model"]),
             )
 
         if use_ai:
             _report(4, "Preparando imagem para remoção de fundo…")
-            # O primeiro uso pode baixar/carregar o U²-Net; o spinner mantém o
-            # usuário informado durante essa etapa, mesmo quando não há callback
-            # de progresso interno disponível na biblioteca rembg.
-            with st.spinner("Carregando o modelo de IA (U²-Net)…"):
-                _get_background_removal_session()
+            # O primeiro uso baixa/carrega o modelo ISNet escolhido. A sessão
+            # permanece em cache para as próximas imagens desta execução.
+            selected_model = str(params["background_removal_model"])
+            with st.spinner("Carregando o modelo ISNet… (primeira utilização)"):
+                _get_background_removal_session(selected_model)
             _report(16, "Modelo pronto · IA analisando a imagem…")
             with st.spinner("Removendo o fundo com IA. Esta etapa pode levar alguns instantes…"):
                 processed = _run_image_processing()
@@ -8405,7 +8421,7 @@ def main():
                             type="primary",
                             use_container_width=True,
                             disabled=(selected_count < 1),
-                            help="Executa a remoção U²-Net em todas as artes marcadas. A primeira execução pode demorar mais para baixar e carregar o modelo.",
+                            help="Executa a remoção ISNet em todas as artes marcadas. O modelo escolhido em cada arte é respeitado; na primeira utilização, seus pesos são baixados.",
                         )
                         if remove_ai_clicked:
                             progress_bar = st.progress(0, text="Preparando remoção de fundo por IA…")
@@ -8818,7 +8834,25 @@ def main():
 
                         st.divider()
                         st.markdown("**Recorte automático do assunto**")
-                        st.caption("A remoção por IA atua somente na arte principal. A imagem de borda e o preenchimento são mantidos; a IA não é executada em outras artes, a menos que seja marcada separadamente em Ajustes em Lote.")
+                        st.caption("Escolha o modelo conforme o tipo de arte. A remoção atua somente na imagem principal e preserva a imagem de borda e o preenchimento.")
+                        model_labels = list(BACKGROUND_REMOVAL_MODELS)
+                        saved_model = str(current_edit.get("background_removal_model", BACKGROUND_REMOVAL_DEFAULT_MODEL))
+                        selected_model_label = next(
+                            (label for label, value in BACKGROUND_REMOVAL_MODELS.items() if value == saved_model),
+                            model_labels[0],
+                        )
+                        st.selectbox(
+                            "Modelo de segmentação",
+                            model_labels,
+                            index=model_labels.index(selected_model_label),
+                            key=f"{prefix}_background_removal_model",
+                            on_change=make_artwork_settings_callback(item_id, "background_removal_model"),
+                            help=(
+                                "Geral: fotografias, produtos, objetos e logotipos. "
+                                "Anime: personagens, desenhos e ilustrações de estilo anime. "
+                                "Cada modelo é baixado na primeira utilização."
+                            ),
+                        )
                         remove_bg_active = bool(current_edit.get("remove_background", False))
                         processing_error = selected_item.get("image_processing_error")
                         st.button(
