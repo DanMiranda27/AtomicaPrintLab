@@ -4290,6 +4290,7 @@ def get_image_editor_component():
           state: { zoom: 1, off_x: 0, off_y: 0 },
           lastIncomingSignature: null,
           lastPublishedSignature: null,
+          lastPublishedEventSequence: 0,
           transformRevision: null,
           eventSequence: 0,
           setStateValue: null,
@@ -4392,7 +4393,12 @@ def get_image_editor_component():
             },
             manual_edit: true
           };
+          // Mantém a última transformação publicada até o Python devolver
+          // uma versão igual ou mais recente. Em desktop, um rerun pode chegar
+          // antes do callback de estado; sem esta confirmação o canvas recebia
+          // os valores antigos e saltava para a posição anterior.
           instance.lastPublishedSignature = transformSignature(payload);
+          instance.lastPublishedEventSequence = instance.eventSequence;
           if (typeof instance.setStateValue === 'function') {
             instance.setStateValue('transform', payload);
           }
@@ -4940,22 +4946,38 @@ def get_image_editor_component():
         instance.transformRevision = incomingRevision;
         instance.state = incomingTransform;
         instance.eventSequence = Number(incomingTransform.event_seq) || 0;
+        instance.lastPublishedSignature = null;
+        instance.lastPublishedEventSequence = 0;
         instance.activeDrag = null;
         instance.activePointers.clear();
         instance.pinchGesture = null;
         instance.fixedView = null;
         instance.fixedViewSignature = null;
         instance.canvas.classList.remove('moving','resizing');
-      } else if (!instance.activeDrag && incomingSignature !== localSignature) {
-        instance.state = incomingTransform;
-        instance.eventSequence = Math.max(
-          Number(instance.eventSequence) || 0,
-          Number(incomingTransform.event_seq) || 0
-        );
       } else {
+        const incomingEventSequence = Number(incomingTransform.event_seq) || 0;
+        const pendingPublish = Boolean(instance.lastPublishedSignature);
+        const pythonAcknowledgedPublish = pendingPublish && (
+          incomingSignature === instance.lastPublishedSignature ||
+          incomingEventSequence >= Number(instance.lastPublishedEventSequence || 0)
+        );
+
+        if (pythonAcknowledgedPublish) {
+          // O estado mais recente já chegou ao Python; reruns seguintes podem
+          // voltar a aceitar alterações externas (presets e controles).
+          instance.lastPublishedSignature = null;
+          instance.lastPublishedEventSequence = 0;
+        }
+
+        // Enquanto a publicação não for confirmada, ignora snapshots antigos
+        // enviados por reruns intermediários. Isso evita o "salto para trás"
+        // observado principalmente ao arrastar com o mouse no navegador.
+        if (!instance.activeDrag && !pendingPublish && incomingSignature !== localSignature) {
+          instance.state = incomingTransform;
+        }
         instance.eventSequence = Math.max(
           Number(instance.eventSequence) || 0,
-          Number(incomingTransform.event_seq) || 0
+          incomingEventSequence
         );
       }
       instance.cfg = cfg;
