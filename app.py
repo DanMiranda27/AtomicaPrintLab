@@ -4548,6 +4548,54 @@ def make_artwork_background_mode_callback(item_id: int, prefix: str):
     return _apply_mode
 
 
+def _next_smart_fit(edit: dict) -> str:
+    """Na importação o primeiro clique confirma Corte. Depois alterna as guias."""
+    if edit.get("fit_art_checked"):
+        return "cut"
+    if edit.get("fit_cut_checked") and int(edit.get("transform_revision", 0)) > 0:
+        return "art"
+    # Após um ajuste livre, primeiro realinha à guia usada para o ajuste.
+    return "art" if edit.get("fit_basis_mode") == "art" else "cut"
+
+
+def _toggle_smart_fit(component_key: str, prefix: str, token_key: str, item_id: int):
+    def change_guide():
+        request = _component_value(st.session_state.get(component_key), "smart_fit")
+        item = _find_artwork_item(item_id)
+        if item is None or not isinstance(request, dict):
+            return
+        edit = item["edit"]
+        if (request.get("token") != st.session_state.get(token_key)
+                or request.get("revision") != int(edit.get("transform_revision", 0))
+                or request.get("mode") != _next_smart_fit(edit)):
+            return
+        mode = request["mode"]
+        other = "art" if mode == "cut" else "cut"
+        key = f"{prefix}_fit_{mode}_checked"
+        # A guia Corte desativa o fundo. Guarde a camada só durante a alternância.
+        backup = item.pop("_smart_background", None)
+        if mode == "cut" and edit.get("custom_background_active") and edit.get("background_image_bytes"):
+            item["_smart_background"] = {
+                field: edit.get(field) for field in (
+                    "background_image_bytes", "background_image_digest", "background_image_name",
+                    "background_image_previous_fill_mode",
+                )
+            }
+        st.session_state[key] = True
+        _on_fit_mode_changed(mode, key, f"{prefix}_fit_{other}_checked", prefix, item_id)
+        if mode == "art" and backup and not edit.get("background_image_bytes"):
+            edit.update(backup)
+            edit.update(background_mode="Fundo personalizado", custom_background_active=True,
+                        custom_background_pending=False)
+            edit["custom_background_revision"] = int(edit.get("custom_background_revision", 0)) + 1
+            st.session_state[f"{prefix}_background_mode"] = "Fundo personalizado"
+        st.session_state.pop("pdf", None)
+        st.session_state.pop("focused_art_png_export", None)
+        st.session_state.pop("_sheet_real_size_preview_cache", None)
+        st.session_state.pop("_sheet_preview_cache", None)
+    return change_guide
+
+
 def make_image_editor_sync_callback(
     component_key: str,
     prefix: str,
@@ -4762,7 +4810,7 @@ def get_image_editor_component():
     // A instância fica guardada no próprio root: DOM, listeners e transformação
     // não são recriados quando Python recebe um novo estado.
     export default function(component) {
-      const { parentElement, data, setStateValue } = component;
+      const { parentElement, data, setStateValue, setTriggerValue } = component;
       const host = parentElement;
       let root = host.querySelector('#atomica-editor-root');
       if (!root) return;
@@ -4946,18 +4994,13 @@ def get_image_editor_component():
           finishChange();
         });
         instance.smartCenter = makeButton('Centralização inteligente',
-          'Centraliza e redimensiona a arte conforme a guia ativa.',
-          'smart-center', () => {
+          'Alternar entre Corte e Arte', 'smart-center', () => {
             const cfg = getCfg();
-            const fit = (cfg.shape === 'circle' && cfg.visible_fit?.detected_circle) || cfg.visible_fit;
-            if (!instance.imageReady || !fit) return;
-            const art = activeFitMode() === 'art';
-            const zoom = art ? (cfg.shape === 'square' ? fit.square : fit.circle) : fit.cut;
-            instance.state.zoom = clamp(zoom, 0.01, 20);
-            const size = getPhysicalSize(art);
-            instance.state.off_x = fit.x * size.width;
-            instance.state.off_y = fit.y * size.height;
-            finishChange();
+            if (!instance.imageReady || !cfg.visible_fit || instance.smartCenter.disabled) return;
+            instance.smartCenter.disabled = true;
+            instance.setTriggerValue('smart_fit', {
+              token: cfg.token, revision: cfg.transform_revision, mode: cfg.next_smart_fit
+            });
           });
         rootElement.appendChild(toolbar);
 
@@ -5445,6 +5488,7 @@ def get_image_editor_component():
         host.__atomicaEditorInstance = instance;
       }
       instance.setStateValue = setStateValue;
+      instance.setTriggerValue = setTriggerValue;
 
       const cfg = data || {};
       const incomingToken = String(cfg.token || '');
@@ -5499,12 +5543,11 @@ def get_image_editor_component():
       }
       instance.cfg = cfg;
 
+      const targetGuide = cfg.next_smart_fit === 'art' ? 'Arte' : 'Corte';
+      instance.smartCenter.textContent = 'Centralização inteligente → ' + targetGuide;
       instance.smartCenter.disabled = !cfg.visible_fit;
       instance.smartCenter.title = !cfg.visible_fit ? 'Esta arte é totalmente transparente.'
-        : cfg.shape === 'circle' && cfg.visible_fit.detected_circle
-          ? 'Alinha o círculo do desenho à guia ' + (cfg.fit_mode === 'art' ? 'Arte' : 'Corte') + ', ignorando margens brancas ou transparentes.'
-        : cfg.fit_mode === 'art' ? 'Centraliza e ajusta a parte visível para caber na guia Arte.'
-        : 'Centraliza e amplia a parte visível até preencher o Corte. As laterais podem ser recortadas.';
+        : 'Centralizar e redimensionar até a guia ' + targetGuide + '. Clique novamente para alternar.';
       const nextImageSrc = String(cfg.image || '');
       if (nextImageSrc && nextImageSrc !== instance.imageSrc) {
         instance.imageSrc = nextImageSrc;
@@ -9332,6 +9375,7 @@ def main():
                             "token": token,
                             "image": editor_image_data_url(selected_digest, selected_item["image"]),
                             "visible_fit": visible_artwork_fit(selected_digest, selected_item["image"]),
+                            "next_smart_fit": _next_smart_fit(saved_edit),
                             # O backdrop é caro e desnecessário no modo de cor sólida.
                             "backdrop_image": (
                                 editor_backdrop_data_url(selected_digest, selected_item["image"], bg)
@@ -9360,6 +9404,9 @@ def main():
                             "transform_revision": int(editor_transform.get("revision", 0)),
                         },
                         default={"transform": editor_transform},
+                        on_smart_fit_change=_toggle_smart_fit(
+                            component_key, prefix, token_state_key, int(selected_item["id"])
+                        ),
                         on_transform_change=make_image_editor_sync_callback(
                             component_key, prefix, token_state_key,
                             f"{prefix}_fit_cut_checked", f"{prefix}_fit_art_checked",
