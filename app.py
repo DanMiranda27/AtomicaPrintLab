@@ -900,20 +900,52 @@ def get_image_dimensions(image_digest: str, data: bytes) -> tuple[int, int]:
 
 
 @st.cache_data(show_spinner=False, max_entries=256)
-def visible_artwork_offset(image_digest: str, _data: bytes) -> tuple[float, float] | None:
-    """Deslocamento do conteúdo visível em frações da largura e da altura da arte."""
+def visible_artwork_fit(image_digest: str, _data: bytes) -> dict | None:
+    """Enquadramentos proporcionais do conteúdo real nas guias Arte e Corte."""
     with Image.open(io.BytesIO(_data)) as source:
-        if "A" not in source.getbands() and "transparency" not in source.info and not getattr(source, "has_transparency_data", False):
-            return (0.0, 0.0)
-        alpha = ImageOps.exif_transpose(source.convert("RGBA")).getchannel("A")
-    # Ignora resíduos quase invisíveis do recorte, preservando artes translúcidas.
-    bounds = alpha.point([0] * 8 + [255] * 248).getbbox() or alpha.getbbox()
-    if bounds is None:
-        return None
-    left, top, right, bottom = bounds
-    # No editor o eixo vertical cresce para cima.
-    return ((alpha.width - left - right) / (2 * alpha.width),
-            (top + bottom - alpha.height) / (2 * alpha.height))
+        width, height = source.size
+        mask = None
+        if "A" in source.getbands() or "transparency" in source.info or getattr(source, "has_transparency_data", False):
+            alpha = ImageOps.exif_transpose(source.convert("RGBA")).getchannel("A")
+            width, height = alpha.size
+            # Desconsidera resíduos de recorte, mas aceita imagens translúcidas.
+            mask = alpha.point([0] * 8 + [255] * 248)
+            bounds = mask.getbbox()
+            if not bounds:
+                mask = alpha.point([0] + [255] * 255)
+                bounds = mask.getbbox()
+            if not bounds:
+                return None
+            left, top, right, bottom = bounds
+        else:
+            if source.getexif().get(274) in {5, 6, 7, 8}:
+                width, height = height, width
+            left, top, right, bottom = 0, 0, width, height
+
+    w, h = right - left, bottom - top
+    # No círculo, mede a extremidade visível mais distante do centro.
+    # Só os dois pixels extremos de cada linha podem definir esse raio.
+    diameter = math.hypot(w, h)
+    if mask is not None:
+        pixels = mask.crop(bounds).tobytes()
+        farthest = 0
+        for y in range(h):
+            start = y * w
+            first = pixels.find(b"\xff", start, start + w)
+            if first < 0:
+                continue
+            last = pixels.rfind(b"\xff", start, start + w)
+            dx = max(w - 2 * (first - start), 2 * (last - start + 1) - w)
+            dy = abs(2 * y + 1 - h) + 1
+            farthest = max(farthest, dx * dx + dy * dy)
+        diameter = math.sqrt(farthest)
+    return {
+        "x": (width - left - right) / (2 * width),
+        "y": (top + bottom - height) / (2 * height),
+        "circle": max(width, height) / diameter,
+        "square": max(width, height) / max(w, h),
+        "cut": min(width, height) / min(w, h),
+    }
 
 
 def _encode_pool_thumbnail(image_bytes: bytes, size: int = 96) -> str:
@@ -2807,7 +2839,13 @@ def apply_batch_artwork_settings(
 
             item_color = solid_background_color
             if use_predominant_color and fill_mode == "color" and framing_mode != "cut":
-                item_color = predominant_artwork_color(item)
+                # Analisa o enquadramento de destino sem alterar a arte se a leitura falhar.
+                target = dict(item, edit=dict(edit))
+                if framing_mode == "art":
+                    target["edit"].update(fit_basis_mode="art", zoom=1.0, offset_x=0.0, offset_y=0.0)
+                else:
+                    _batch_activate_art_area_preserving_transform(target, spec)
+                item_color = artwork_edge_color(target, spec) or predominant_artwork_color(item)
 
             def _clear_custom_background_layer() -> None:
                 edit["custom_background_active"] = False
@@ -3268,6 +3306,10 @@ def _artwork_palette(data: bytes) -> tuple[str, ...]:
         sample.thumbnail((512, 512), Image.Resampling.NEAREST, reducing_gap=None)
         colors = sample.getcolors(512 * 512)
 
+    return _palette_from_counts(colors)
+
+
+def _palette_from_counts(colors) -> tuple[str, ...]:
     weights = {}
     groups = {}
     for count, (r, g, b, alpha) in colors:
@@ -3286,15 +3328,26 @@ def _artwork_palette(data: bytes) -> tuple[str, ...]:
         r, g, b = rgb
         return weights[rgb], groups[r >> 4, g >> 4, b >> 4], rgb
 
-    # A primeira cor segue exatamente a regra do botão de cor predominante.
-    # Nas demais, prioriza tons frequentes que não repetem a mesma tonalidade.
-    chosen = [max(weights, key=rank)]
+    # Conta tons próximos juntos, inclusive em lados opostos de uma divisão
+    # do histograma. A saída é um RGB real da família mais frequente.
+    def neighbours(key):
+        r, g, b = key
+        for i in range(r - 1, r + 2):
+            for j in range(g - 1, g + 2):
+                for k in range(b - 1, b + 2):
+                    yield i, j, k
+
+    def family_rank(key):
+        return sum(groups.get(k, 0) for k in neighbours(key)), groups[key], key
+
     representatives = {}
     for rgb in weights:
         r, g, b = rgb
         key = (r >> 4, g >> 4, b >> 4)
         if key not in representatives or rank(rgb) > rank(representatives[key]):
             representatives[key] = rgb
+    dominant = max(groups, key=family_rank)
+    chosen = [max((representatives[k] for k in neighbours(dominant) if k in representatives), key=rank)]
     for key in sorted(groups, key=lambda k: (groups[k], k), reverse=True):
         rgb = representatives[key]
         if all(sum((a - b) ** 2 for a, b in zip(rgb, other)) >= 36 ** 2 for other in chosen):
@@ -3317,12 +3370,58 @@ def predominant_artwork_color(item: dict) -> str:
     return palette[0]
 
 
-def _apply_predominant_color(item_id: int) -> None:
+@st.cache_data(show_spinner=False, max_entries=256)
+def _edge_color(data: bytes, shape: str, diameter: float, mode: str,
+                zoom: float, off_x: float, off_y: float) -> str | None:
+    """Amostra a faixa interna junto ao limite visível, antes de compor fundo e guias."""
+    with Image.open(io.BytesIO(data)) as source:
+        image = ImageOps.exif_transpose(source).convert("RGBA")
+    w, h = image.size
+    pixels = image.load()
+    basis = max(w, h) if mode == "art" else min(w, h)
+    scale = diameter * max(0.01, zoom) / basis
+    cx, cy = w / 2 - off_x / scale, h / 2 + off_y / scale
+    radius = diameter / (2 * scale)
+    counts = {}
+    # Procura de fora para dentro. Uma margem transparente não vota.
+    for i in range(512):
+        angle = (i + 0.5) * math.tau / 512
+        dx, dy = math.cos(angle), math.sin(angle)
+        extent = max(abs(dx), abs(dy)) if shape == "square" else 1.0
+        step_x, step_y = dx * radius / (extent * 160), dy * radius / (extent * 160)
+        hit = None
+        for j in range(160):
+            if hit is not None and j - hit >= 12:
+                break
+            x = int(math.floor(cx + (159.5 - j) * step_x))
+            y = int(math.floor(cy + (159.5 - j) * step_y))
+            if not (0 <= x < w and 0 <= y < h):
+                continue
+            pixel = pixels[x, y]
+            if pixel[3] < 8:
+                continue
+            if hit is None:
+                hit = j
+            counts[pixel] = counts.get(pixel, 0) + 1
+    palette = _palette_from_counts((count, pixel) for pixel, count in counts.items())
+    return palette[0] if palette else None
+
+
+def artwork_edge_color(item: dict, spec: ButtonSpec) -> str | None:
+    edit = item.get("edit", {})
+    mode = edit.get("fit_basis_mode", "cut")
+    return _edge_color(
+        item["image"], spec.shape, spec.art if mode == "art" else spec.cut, mode,
+        float(edit.get("zoom", 1)), float(edit.get("offset_x", 0)), float(edit.get("offset_y", 0)),
+    )
+
+
+def _apply_predominant_color(item_id: int, spec: ButtonSpec) -> None:
     item = _find_artwork_item(item_id)
     if item is None:
         return
     try:
-        color = predominant_artwork_color(item)
+        color = artwork_edge_color(item, spec) or predominant_artwork_color(item)
     except (ValueError, OSError) as exc:
         st.warning(str(exc))
         return
@@ -4737,13 +4836,17 @@ def get_image_editor_component():
           finishChange();
         });
         instance.smartCenter = makeButton('Centralização inteligente',
-          'Centraliza a parte visível da arte, ignorando margens transparentes e mantendo o zoom.',
+          'Centraliza e redimensiona a arte conforme a guia ativa.',
           'smart-center', () => {
-            const offset = getCfg().visible_offset;
-            if (!instance.imageReady || !offset) return;
-            const size = getPhysicalSize(activeFitMode() === 'art');
-            instance.state.off_x = offset[0] * size.width;
-            instance.state.off_y = offset[1] * size.height;
+            const cfg = getCfg();
+            const fit = cfg.visible_fit;
+            if (!instance.imageReady || !fit) return;
+            const art = activeFitMode() === 'art';
+            const zoom = art ? (cfg.shape === 'square' ? fit.square : fit.circle) : fit.cut;
+            instance.state.zoom = clamp(zoom, 0.01, 20);
+            const size = getPhysicalSize(art);
+            instance.state.off_x = fit.x * size.width;
+            instance.state.off_y = fit.y * size.height;
             finishChange();
           });
         rootElement.appendChild(toolbar);
@@ -5286,10 +5389,10 @@ def get_image_editor_component():
       }
       instance.cfg = cfg;
 
-      instance.smartCenter.disabled = !cfg.visible_offset;
-      instance.smartCenter.title = cfg.visible_offset
-        ? 'Centraliza a parte visível da arte, ignorando margens transparentes e mantendo o zoom.'
-        : 'Esta arte é totalmente transparente.';
+      instance.smartCenter.disabled = !cfg.visible_fit;
+      instance.smartCenter.title = !cfg.visible_fit ? 'Esta arte é totalmente transparente.'
+        : cfg.fit_mode === 'art' ? 'Centraliza e ajusta a parte visível para caber na guia Arte.'
+        : 'Centraliza e amplia a parte visível até preencher o Corte. As laterais podem ser recortadas.';
       const nextImageSrc = String(cfg.image || '');
       if (nextImageSrc && nextImageSrc !== instance.imageSrc) {
         instance.imageSrc = nextImageSrc;
@@ -8513,9 +8616,9 @@ def main():
                         )
                         if bool(st.session_state.get("batch_apply_solid_color", False)):
                             if not st.checkbox(
-                                "Usar a cor predominante de cada arte",
+                                "Usar a cor predominante da borda de cada arte",
                                 key="batch_predominant_color",
-                                help="Calcula uma cor de fundo diferente para cada arte marcada, ignorando pixels transparentes.",
+                                help="Analisa separadamente as bordas visíveis de cada arte marcada, ignorando a transparência.",
                             ):
                                 st.markdown("**Selecione a cor:**")
                                 batch_solid_picker_key = "batch_solid_background_color_picker"
@@ -8910,11 +9013,11 @@ def main():
                             with st.container(border=True):
                                 st.markdown("**Selecione a cor:**")
                                 st.button(
-                                    "Usar cor predominante",
+                                    "Usar cor predominante da borda",
                                     key=f"{prefix}_predominant_color",
                                     on_click=_apply_predominant_color,
-                                    args=(item_id,),
-                                    help="Usa o tom mais frequente da arte atual, ignorando a transparência. Você pode ajustar a cor abaixo.",
+                                    args=(item_id, spec),
+                                    help="Continua a cor mais comum nas bordas visíveis. Reaplique após mover ou ampliar a arte.",
                                     use_container_width=True,
                                 )
                                 color_field = "background"
@@ -8924,7 +9027,10 @@ def main():
                                 color_picker_component = get_artwork_integrated_color_picker_component()
                                 palette = _artwork_palette(selected_item["image"])
                                 if palette:
-                                    st.caption("Cores da arte · clique para aplicar ao fundo")
+                                    edge = artwork_edge_color(selected_item, spec)
+                                    if edge:
+                                        palette = (edge,) + tuple(c for c in palette if c != edge)[:4]
+                                    st.caption("Primeira cor: borda da arte" if edge else "Cores da arte")
                                 color_picker_component(
                                     data={"color": bg, "palette": palette},
                                     on_color_change=make_artwork_color_picker_callback(
@@ -9152,7 +9258,7 @@ def main():
                         data={
                             "token": token,
                             "image": editor_image_data_url(selected_digest, selected_item["image"]),
-                            "visible_offset": visible_artwork_offset(selected_digest, selected_item["image"]),
+                            "visible_fit": visible_artwork_fit(selected_digest, selected_item["image"]),
                             # O backdrop é caro e desnecessário no modo de cor sólida.
                             "backdrop_image": (
                                 editor_backdrop_data_url(selected_digest, selected_item["image"], bg)
