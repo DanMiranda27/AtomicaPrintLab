@@ -899,6 +899,23 @@ def get_image_dimensions(image_digest: str, data: bytes) -> tuple[int, int]:
     return max(1, round(width * factor)), max(1, round(height * factor))
 
 
+@st.cache_data(show_spinner=False, max_entries=256)
+def visible_artwork_offset(image_digest: str, _data: bytes) -> tuple[float, float] | None:
+    """Deslocamento do conteúdo visível em frações da largura e da altura da arte."""
+    with Image.open(io.BytesIO(_data)) as source:
+        if "A" not in source.getbands() and "transparency" not in source.info and not getattr(source, "has_transparency_data", False):
+            return (0.0, 0.0)
+        alpha = ImageOps.exif_transpose(source.convert("RGBA")).getchannel("A")
+    # Ignora resíduos quase invisíveis do recorte, preservando artes translúcidas.
+    bounds = alpha.point([0] * 8 + [255] * 248).getbbox() or alpha.getbbox()
+    if bounds is None:
+        return None
+    left, top, right, bottom = bounds
+    # No editor o eixo vertical cresce para cima.
+    return ((alpha.width - left - right) / (2 * alpha.width),
+            (top + bottom - alpha.height) / (2 * alpha.height))
+
+
 def _encode_pool_thumbnail(image_bytes: bytes, size: int = 96) -> str:
     """Cria a miniatura do Pool usando decodificação reduzida quando disponível."""
     with Image.open(io.BytesIO(image_bytes)) as source:
@@ -3235,9 +3252,10 @@ def make_batch_color_picker_callback(component_key: str, color_key: str):
     return _save_color
 
 
-def predominant_artwork_color(item: dict) -> str:
-    """Escolhe um RGB presente na arte editada, sem interpolar nem misturar tons."""
-    with Image.open(io.BytesIO(item["image"])) as source:
+@st.cache_data(show_spinner=False, max_entries=256)
+def _artwork_palette(data: bytes) -> tuple[str, ...]:
+    """Até cinco cores reais da imagem, sem incluir o fundo do editor."""
+    with Image.open(io.BytesIO(data)) as source:
         rgba = source.convert("RGBA")
     # Conta a imagem inteira quando há poucas cores, inclusive em logos grandes.
     # Limita o histograma em fotografias sem criar novas cores na amostragem.
@@ -3245,7 +3263,7 @@ def predominant_artwork_color(item: dict) -> str:
     if colors is None:
         bounds = rgba.getchannel("A").getbbox()
         if not bounds:
-            raise ValueError("A arte é totalmente transparente. A cor de fundo foi mantida.")
+            return ()
         sample = rgba.crop(bounds)
         sample.thumbnail((512, 512), Image.Resampling.NEAREST, reducing_gap=None)
         colors = sample.getcolors(512 * 512)
@@ -3261,14 +3279,42 @@ def predominant_artwork_color(item: dict) -> str:
         weights[rgb] = weights.get(rgb, 0) + weight
         groups[bucket] = groups.get(bucket, 0) + weight
     if not weights:
-        raise ValueError("A arte é totalmente transparente. A cor de fundo foi mantida.")
+        return ()
 
     # Em caso de empate, favorece o tom com mais vizinhos semelhantes.
     def rank(rgb):
         r, g, b = rgb
         return weights[rgb], groups[r >> 4, g >> 4, b >> 4], rgb
 
-    return "#%02X%02X%02X" % max(weights, key=rank)
+    # A primeira cor segue exatamente a regra do botão de cor predominante.
+    # Nas demais, prioriza tons frequentes que não repetem a mesma tonalidade.
+    chosen = [max(weights, key=rank)]
+    representatives = {}
+    for rgb in weights:
+        r, g, b = rgb
+        key = (r >> 4, g >> 4, b >> 4)
+        if key not in representatives or rank(rgb) > rank(representatives[key]):
+            representatives[key] = rgb
+    for key in sorted(groups, key=lambda k: (groups[k], k), reverse=True):
+        rgb = representatives[key]
+        if all(sum((a - b) ** 2 for a, b in zip(rgb, other)) >= 36 ** 2 for other in chosen):
+            chosen.append(rgb)
+        if len(chosen) == 5:
+            break
+    if len(chosen) < 5:
+        for rgb in sorted(weights, key=rank, reverse=True):
+            if rgb not in chosen:
+                chosen.append(rgb)
+            if len(chosen) == 5:
+                break
+    return tuple("#%02X%02X%02X" % rgb for rgb in chosen)
+
+
+def predominant_artwork_color(item: dict) -> str:
+    palette = _artwork_palette(item["image"])
+    if not palette:
+        raise ValueError("A arte é totalmente transparente. A cor de fundo foi mantida.")
+    return palette[0]
 
 
 def _apply_predominant_color(item_id: int) -> None:
@@ -3305,12 +3351,21 @@ def make_artwork_color_picker_callback(
 @st.cache_resource(show_spinner=False)
 def get_artwork_integrated_color_picker_component():
     """Usa o seletor nativo do navegador, com conta-gotas no Chromium desktop."""
-    html = r'''<div class="atomica-integrated-color" id="atomica-integrated-color">
+    html = r'''<div class="atomica-palette" role="group" aria-label="Cores da arte" hidden></div>
+    <div class="atomica-integrated-color" id="atomica-integrated-color">
       <input class="atomica-integrated-color-input" id="atomica-integrated-color-input"
         type="color" value="#FFFFFF" aria-label="Selecionar cor">
       <span class="atomica-integrated-color-value" id="atomica-integrated-color-value">#FFFFFF</span>
     </div>'''
     css = r'''
+    .atomica-palette:not([hidden]) { display:flex; gap:8px; padding:4px 3px 12px; }
+    .atomica-palette button {
+      flex:1; max-width:72px; min-width:0; height:42px; border-radius:9px;
+      cursor:pointer; border:1px solid #99afc3; box-shadow:inset 0 0 0 1px #0002;
+    }
+    .atomica-palette button:is(:focus-visible,:hover,[aria-pressed="true"]) {
+      outline:2px solid #ffbf38; outline-offset:2px;
+    }
     .atomica-integrated-color {
       display:flex; align-items:center; gap:12px; width:100%; min-height:46px;
       padding:6px 9px; box-sizing:border-box; border:1px solid #55718E;
@@ -3331,6 +3386,23 @@ def get_artwork_integrated_color_picker_component():
       const { parentElement, data, setTriggerValue } = component;
       const root = parentElement.querySelector('#atomica-integrated-color');
       if (!root) return;
+      const palette = parentElement.querySelector('.atomica-palette');
+      const colors = data?.palette || [];
+      palette.hidden = !colors.length;
+      palette.replaceChildren();
+      for (const hex of colors) {
+        const swatch = document.createElement('button');
+        swatch.type = 'button';
+        swatch.style.backgroundColor = hex;
+        swatch.dataset.hex = hex;
+        swatch.title = 'Usar ' + hex;
+        swatch.setAttribute('aria-label', swatch.title);
+        swatch.addEventListener('click', () => {
+          sync(hex);
+          setTriggerValue('color', hex);
+        });
+        palette.appendChild(swatch);
+      }
       const input = root.querySelector('#atomica-integrated-color-input');
       const value = root.querySelector('#atomica-integrated-color-value');
       const normalise = raw => {
@@ -3341,6 +3413,9 @@ def get_artwork_integrated_color_picker_component():
         const color = normalise(raw);
         if (input.value.toUpperCase() !== color) input.value = color;
         value.textContent = color;
+        for (const swatch of palette.children) {
+          swatch.setAttribute('aria-pressed', String(swatch.dataset.hex === color));
+        }
       };
       sync(data?.color);
       if (root.dataset.initialized !== 'true') {
@@ -4469,6 +4544,7 @@ def get_image_editor_component():
       .atomica-editor-toolbar { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; }
       .atomica-editor-toolbar button { min-width:0; width:100%; min-height:48px; padding:8px 5px; font-size:14px; }
       .atomica-editor-zoom { grid-column:span 4; min-height:32px; }
+      .atomica-editor-toolbar button.smart-center { grid-column:1 / -1; }
       .atomica-guide-legend { grid-template-columns:repeat(2,minmax(0,1fr)); }
     }
     """
@@ -4660,6 +4736,16 @@ def get_image_editor_component():
           instance.state.off_y = 0;
           finishChange();
         });
+        instance.smartCenter = makeButton('Centralização inteligente',
+          'Centraliza a parte visível da arte, ignorando margens transparentes e mantendo o zoom.',
+          'smart-center', () => {
+            const offset = getCfg().visible_offset;
+            if (!instance.imageReady || !offset) return;
+            const size = getPhysicalSize(activeFitMode() === 'art');
+            instance.state.off_x = offset[0] * size.width;
+            instance.state.off_y = offset[1] * size.height;
+            finishChange();
+          });
         rootElement.appendChild(toolbar);
 
         const hint = document.createElement('div');
@@ -5200,6 +5286,10 @@ def get_image_editor_component():
       }
       instance.cfg = cfg;
 
+      instance.smartCenter.disabled = !cfg.visible_offset;
+      instance.smartCenter.title = cfg.visible_offset
+        ? 'Centraliza a parte visível da arte, ignorando margens transparentes e mantendo o zoom.'
+        : 'Esta arte é totalmente transparente.';
       const nextImageSrc = String(cfg.image || '');
       if (nextImageSrc && nextImageSrc !== instance.imageSrc) {
         instance.imageSrc = nextImageSrc;
@@ -8832,8 +8922,11 @@ def main():
                                 bg = str(st.session_state.get(color_key, current_edit.get(color_field, "#FFFFFF")))
                                 color_component_key = f"artwork_color_picker_{item_id}_solid"
                                 color_picker_component = get_artwork_integrated_color_picker_component()
+                                palette = _artwork_palette(selected_item["image"])
+                                if palette:
+                                    st.caption("Cores da arte · clique para aplicar ao fundo")
                                 color_picker_component(
-                                    data={"color": bg},
+                                    data={"color": bg, "palette": palette},
                                     on_color_change=make_artwork_color_picker_callback(
                                         color_component_key, color_key, item_id, color_field
                                     ),
@@ -9059,6 +9152,7 @@ def main():
                         data={
                             "token": token,
                             "image": editor_image_data_url(selected_digest, selected_item["image"]),
+                            "visible_offset": visible_artwork_offset(selected_digest, selected_item["image"]),
                             # O backdrop é caro e desnecessário no modo de cor sólida.
                             "backdrop_image": (
                                 editor_backdrop_data_url(selected_digest, selected_item["image"], bg)
