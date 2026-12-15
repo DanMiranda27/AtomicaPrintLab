@@ -899,11 +899,104 @@ def get_image_dimensions(image_digest: str, data: bytes) -> tuple[int, int]:
     return max(1, round(width * factor)), max(1, round(height * factor))
 
 
+def _outer_artwork_circle(source: Image.Image) -> dict | None:
+    """Busca o contorno circular externo entre margens brancas ou transparentes."""
+    import random
+
+    # A análise não altera a imagem nem a resolução usada para impressão.
+    width, height = source.size
+    sample = source.convert("RGBA")
+    sample.thumbnail((640, 640), Image.Resampling.LANCZOS)
+    sw, sh = sample.size
+    scale = max(width, height) / max(sw, sh)
+    alpha = sample.getchannel("A")
+    opaque = alpha.point([0] * 32 + [255] * 224)
+    r, g, b, _ = sample.split()
+    # Branco quase puro também cobre pequenos artefatos de compressão JPEG.
+    ink = ImageChops.darker(r, ImageChops.darker(g, b)).point([255] * 244 + [0] * 12)
+    masks = []
+    if alpha.getextrema()[0] < 32:
+        masks.append(opaque)
+    masks.append(ImageChops.multiply(opaque, ink))
+
+    def extremes(mask, transpose):
+        if transpose:
+            mask = mask.transpose(Image.Transpose.TRANSPOSE)
+        w, h = mask.size
+        pixels = mask.tobytes()
+        for row in range(0, h, max(1, h // 160)):
+            start = row * w
+            a = pixels.find(b"\xff", start, start + w)
+            if a < 0:
+                continue
+            b = pixels.rfind(b"\xff", start, start + w)
+            for edge in (a - start, b - start + 1):
+                yield (row + 0.5, edge) if transpose else (edge, row + 0.5)
+
+    for mask in masks:
+        points = list(extremes(mask, False)) + list(extremes(mask, True))
+        if len(points) < 32:
+            continue
+        # Ajuste robusto por três pontos. Marcas isoladas fora da arte
+        # não devem deslocar o centro nem aumentar o diâmetro.
+        rng = random.Random(17)
+        best = None
+        best_count = 0
+        for _ in range(96):
+            (x, y), (u, v), (p, q) = rng.sample(points, 3)
+            u, v, p, q = u - x, v - y, p - x, q - y
+            det = 2 * (u * q - v * p)
+            if abs(det) < 1:
+                continue
+            m, n = u*u + v*v, p*p + q*q
+            cx, cy = x + (m*q - n*v) / det, y + (n*u - m*p) / det
+            radius = math.hypot(cx - x, cy - y)
+            if radius < max(9, min(sw, sh) * 0.10):
+                continue
+            if min(cx, cy, sw - cx, sh - cy) < radius - 2:
+                continue
+            tolerance = max(1.35, radius * 0.012)
+            lo, hi = (radius - tolerance)**2, (radius + tolerance)**2
+            matches = [(a, b) for a, b in points if lo <= (a-cx)**2 + (b-cy)**2 <= hi]
+            if len(matches) > best_count:
+                best_count, best = len(matches), matches
+        if not best or best_count < len(points) * 0.62:
+            continue
+        # Recalcula o círculo por mínimos quadrados a partir do contorno aceito.
+        mx = sum(x for x, y in best) / best_count
+        my = sum(y for x, y in best) / best_count
+        xx = yy = xy = xz = yz = 0.0
+        for x, y in best:
+            x, y = x - mx, y - my
+            z = x*x + y*y
+            xx += x*x
+            yy += y*y
+            xy += x*y
+            xz += x*z
+            yz += y*z
+        det = 2 * (xx * yy - xy * xy)
+        if det <= 0:
+            continue
+        cx = mx + (xz * yy - yz * xy) / det
+        cy = my + (yz * xx - xz * xy) / det
+        radius = math.sqrt((xx + yy) / best_count + (cx - mx)**2 + (cy - my)**2)
+        sectors = {int((math.atan2(y-cy, x-cx) + math.pi) * 24 / math.tau) % 24
+                   for x, y in best}
+        if len(sectors) < 21 or min(cx, cy, sw-cx, sh-cy) < radius - 2:
+            continue
+        diameter = 2 * radius * scale
+        return {"x": 0.5 - cx / sw, "y": cy / sh - 0.5,
+                "circle": max(width, height) / diameter,
+                "cut": min(width, height) / diameter}
+    return None
+
+
 @st.cache_data(show_spinner=False, max_entries=256)
 def visible_artwork_fit(image_digest: str, _data: bytes) -> dict | None:
     """Enquadramentos proporcionais do conteúdo real nas guias Arte e Corte."""
     with Image.open(io.BytesIO(_data)) as source:
         width, height = source.size
+        detected = _outer_artwork_circle(ImageOps.exif_transpose(source))
         mask = None
         if "A" in source.getbands() or "transparency" in source.info or getattr(source, "has_transparency_data", False):
             alpha = ImageOps.exif_transpose(source.convert("RGBA")).getchannel("A")
@@ -942,6 +1035,7 @@ def visible_artwork_fit(image_digest: str, _data: bytes) -> dict | None:
     return {
         "x": (width - left - right) / (2 * width),
         "y": (top + bottom - height) / (2 * height),
+        "detected_circle": detected,
         "circle": max(width, height) / diameter,
         "square": max(width, height) / max(w, h),
         "cut": min(width, height) / min(w, h),
@@ -4839,7 +4933,7 @@ def get_image_editor_component():
           'Centraliza e redimensiona a arte conforme a guia ativa.',
           'smart-center', () => {
             const cfg = getCfg();
-            const fit = cfg.visible_fit;
+            const fit = (cfg.shape === 'circle' && cfg.visible_fit?.detected_circle) || cfg.visible_fit;
             if (!instance.imageReady || !fit) return;
             const art = activeFitMode() === 'art';
             const zoom = art ? (cfg.shape === 'square' ? fit.square : fit.circle) : fit.cut;
@@ -5391,6 +5485,8 @@ def get_image_editor_component():
 
       instance.smartCenter.disabled = !cfg.visible_fit;
       instance.smartCenter.title = !cfg.visible_fit ? 'Esta arte é totalmente transparente.'
+        : cfg.shape === 'circle' && cfg.visible_fit.detected_circle
+          ? 'Alinha o círculo do desenho à guia ' + (cfg.fit_mode === 'art' ? 'Arte' : 'Corte') + ', ignorando margens brancas ou transparentes.'
         : cfg.fit_mode === 'art' ? 'Centraliza e ajusta a parte visível para caber na guia Arte.'
         : 'Centraliza e amplia a parte visível até preencher o Corte. As laterais podem ser recortadas.';
       const nextImageSrc = String(cfg.image || '');
