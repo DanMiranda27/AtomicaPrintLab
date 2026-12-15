@@ -4549,10 +4549,10 @@ def make_artwork_background_mode_callback(item_id: int, prefix: str):
 
 
 def _next_smart_fit(edit: dict) -> str:
-    """Na importação o primeiro clique confirma Corte. Depois alterna as guias."""
+    """Oferece a guia oposta ao enquadramento ativo desde a importação."""
     if edit.get("fit_art_checked"):
         return "cut"
-    if edit.get("fit_cut_checked") and int(edit.get("transform_revision", 0)) > 0:
+    if edit.get("fit_cut_checked"):
         return "art"
     # Após um ajuste livre, primeiro realinha à guia usada para o ajuste.
     return "art" if edit.get("fit_basis_mode") == "art" else "cut"
