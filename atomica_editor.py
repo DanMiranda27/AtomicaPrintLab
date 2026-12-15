@@ -4762,6 +4762,86 @@ def _reserve_editor_space():
     </style>""".replace("__LOGO__", _preview_logo_css()), unsafe_allow_html=True)
 
 
+def _nearby_previews(items, index):
+    """Janela de quatro vizinhas. Só envia geometria e identificadores ao editor."""
+    neighbours, assets = [], {}
+    if index < 0:
+        return neighbours, assets
+    for step in (1, -1, 2, -2):
+        pos = index + step
+        if not 0 <= pos < len(items):
+            continue
+        item = items[pos]
+        edit = item.get("edit", {})
+        digest = item["image_digest"]
+        mode = edit.get("background_mode", "Cor sólida")
+        blur = mode == "Imagem desfocada"
+        bg = "#FFFFFF" if mode == "Sem preenchimento" else edit.get(
+            "blur_base_color" if blur else "background", "#FFFFFF")
+        raw, custom = _custom_background_payload(edit)
+        assets[digest] = (digest, item["image"], None)
+        backdrop = ""
+        if raw and custom:
+            assets[custom] = (custom, raw, None)
+        elif blur:
+            backdrop = f"{digest}:blur:{bg}"
+            assets[backdrop] = (digest, item["image"], bg)
+        neighbours.append({
+            "step": step, "id": str(item["id"]), "digest": digest,
+            "custom": custom or "", "backdrop": backdrop, "bg": bg,
+            "fit_mode": edit.get("fit_basis_mode", "cut"),
+            "background_mode": "blur" if blur else "color",
+            "blur_mm": float(edit.get("blur_strength", 0.5)),
+            "transform": {"zoom": edit.get("zoom", 1.0),
+                          "off_x": edit.get("offset_x", 0.0),
+                          "off_y": edit.get("offset_y", 0.0)},
+        })
+    return neighbours, assets
+
+
+@st.cache_resource(show_spinner=False)
+def _preview_loader():
+    return st.components.v2.component(
+        "atomica_nearby_previews", html='<span hidden></span>', js=r"""
+        export default function({data}) {
+          const cache = window.__atomicaPreviews || (window.__atomicaPreviews = new Map());
+          const keep = new Set(data.keys);
+          for (const key of cache.keys()) if (!keep.has(key)) cache.delete(key);
+          for (const [key, src] of Object.entries(data.images)) {
+            if (cache.has(key)) continue;
+            const img = new Image();
+            img.decoding = 'async';
+            cache.set(key, img);
+            img.onerror = () => { if (cache.get(key) === img) cache.delete(key); };
+            img.src = src;
+            if (img.decode) img.decode().catch(() => {});
+          }
+        }
+        """)
+
+
+def _send_nearby_previews(assets, current):
+    # Executado após os controles e a arte ativa. Nunca serializa originais.
+    previous = st.session_state.get("_nearby_sent", ())
+    keep = list(assets)
+    if current and assets:
+        keep.append(current)
+    images = {}
+    for key, (digest, raw, bg) in assets.items():
+        if key in previous or key == current:
+            continue
+        try:
+            images[key] = (editor_image_data_url(digest, raw) if bg is None
+                           else editor_backdrop_data_url(digest, raw, bg))
+        except (OSError, ValueError):
+            # Uma vizinha inválida não deve impedir a edição da arte em foco.
+            keep.remove(key)
+    if keep or previous:
+        _preview_loader()(data={"keys": keep, "images": images},
+                          key="atomica_nearby_loader", height=1)
+    st.session_state["_nearby_sent"] = tuple(keep)
+
+
 @st.cache_resource(show_spinner=False)
 def get_image_editor_component():
     """Editor visual persistente: mantém DOM e transformação entre reruns do Streamlit."""
@@ -5258,6 +5338,7 @@ def get_image_editor_component():
           drawTransformBox(selectedRect);
           if (!instance.customPending && !instance.backdropPending) {
             stage.setAttribute('aria-busy', 'false');
+            if (instance.pendingId && instance.pendingId === getCfg().item_id) instance.endPreview();
           }
           updateStatus();
         }
@@ -5403,6 +5484,15 @@ def get_image_editor_component():
 
         instance.image.onload = () => {
           instance.imageReady = true; instance.fixedView = null;
+          const cache = window.__atomicaPreviews || (window.__atomicaPreviews = new Map());
+          const key = getCfg().digest;
+          if (key && !cache.has(key)) {
+            if (cache.size >= 10) cache.delete(cache.keys().next().value);
+            const copy = new Image();
+            copy.decoding = 'async';
+            copy.src = instance.imageSrc;
+            cache.set(key, copy);
+          }
           instance.blurCanvasSignature = null; draw();
         };
         instance.backdropImage.onload = () => {
@@ -5414,6 +5504,7 @@ def get_image_editor_component():
           instance.backdropReady = false; draw();
         };
         instance.image.onerror = () => {
+          if (instance.endPreview) instance.endPreview();
           stage.setAttribute('aria-busy', 'false');
           ctx.fillStyle='#FFFFFF'; ctx.fillRect(0,0,side,side);
           ctx.fillStyle='#A33'; ctx.font='22px sans-serif';
@@ -5526,7 +5617,7 @@ def get_image_editor_component():
         instance.flushOutsidePointer = event => {
           if (!instance.root.contains(event.target)) instance.flushPendingWheel();
         };
-        document.addEventListener('pointerdown', instance.flushOutsidePointer, true);
+
         instance.nodes = [stage, toolbar, hint];
         return instance;
       }
@@ -5547,6 +5638,66 @@ def get_image_editor_component():
         }
         host.__atomicaEditorInstance = instance;
       }
+      // Desenha imediatamente a vizinha em uma camada somente de leitura.
+      // O canvas editável só troca de arte quando o servidor confirma a seleção.
+      instance.endPreview = () => {
+        clearTimeout(instance.pendingTimer);
+        if (instance.overlay) instance.overlay.remove();
+        instance.overlay = null;
+        instance.pendingId = null;
+        instance.root.inert = false;
+      };
+      const showNeighbour = next => {
+        if (instance.pendingId) instance.endPreview();
+        if (!next || !instance.canvas.isConnected || !instance.imageReady) return;
+        const cache = window.__atomicaPreviews;
+        const ready = key => {
+          const img = cache?.get(key);
+          return img?.complete && img.naturalWidth > 0 ? img : null;
+        };
+        const image = ready(next.digest);
+        const custom = ready(next.custom), backdrop = ready(next.backdrop);
+        if (!image || (next.custom && !custom) || (next.backdrop && !backdrop)) return;
+        const draft = createInstance(document.createElement('div'));
+        draft.cfg = {...instance.cfg, ...next};
+        draft.state = readTransform(next.transform);
+        draft.image = image;
+        draft.imageReady = true;
+        if (custom) { draft.customBackgroundImage = custom; draft.customBackgroundReady = true; }
+        if (backdrop) { draft.backdropImage = backdrop; draft.backdropReady = true; }
+        draft.draw();
+        instance.endPreview();
+        instance.pendingId = next.id;
+        instance.overlay = draft.stage;
+        Object.assign(draft.stage.style, {
+          position:'absolute', inset:'0', zIndex:'3', pointerEvents:'none',
+          width:'100%', height:'100%', padding:'0', border:'none'
+        });
+        // Copia as dimensões exatas do canvas, inclusive em telas pequenas.
+        const box = instance.canvas.getBoundingClientRect();
+        draft.canvas.style.width = box.width + 'px';
+        instance.stage.appendChild(draft.stage);
+        instance.root.inert = true;
+        instance.pendingTimer = setTimeout(instance.endPreview, 5000);
+      };
+      const previousHandlers = window.__atomicaNavHandlers;
+      if (previousHandlers) {
+        document.removeEventListener('click', previousHandlers.click, true);
+        document.removeEventListener('atomica-focus', previousHandlers.focus);
+        document.removeEventListener('pointerdown', previousHandlers.flush, true);
+      }
+      const click = event => {
+        const button = event.target.closest?.('button');
+        if (!button || button.disabled) return;
+        const step = button.closest('.st-key-preview_nav_next') ? 1 :
+                     button.closest('.st-key-preview_nav_previous') ? -1 : 0;
+        if (step) showNeighbour(instance.cfg.neighbours?.find(n => n.step === step));
+      };
+      const focus = event => showNeighbour(instance.cfg.neighbours?.find(n => n.id === event.detail));
+      window.__atomicaNavHandlers = {click, focus, flush:instance.flushOutsidePointer};
+      document.addEventListener('click', click, true);
+      document.addEventListener('atomica-focus', focus);
+      document.addEventListener('pointerdown', instance.flushOutsidePointer, true);
       instance.setStateValue = setStateValue;
       instance.setTriggerValue = setTriggerValue;
 
@@ -5603,6 +5754,7 @@ def get_image_editor_component():
           incomingEventSequence
         );
       }
+      if (instance.pendingId && instance.pendingId !== cfg.item_id) instance.endPreview();
       instance.cfg = cfg;
 
       const targetGuide = cfg.next_smart_fit === 'art' ? 'Arte' : 'Corte';
@@ -5952,6 +6104,7 @@ def get_artwork_pool_component():
       function publishOrder() { root.__atomicaPoolSetStateValue('order', [...order]); }
       function publishQuantities() { root.__atomicaPoolSetStateValue('quantities', { ...quantities }); }
       function publishSelection() {
+        document.dispatchEvent(new CustomEvent('atomica-focus', {detail:String(root.__atomicaPoolSelectedId)}));
         root.__atomicaPoolSetTriggerValue('focus_art', String(root.__atomicaPoolSelectedId || ''));
       }
       function publishBatchSelection() {
@@ -8610,6 +8763,7 @@ def main():
    
 
     # ---------------- Editor: ferramentas, prévia e exportação PNG ----------------
+    nearby_assets, active_digest = {}, ""
     selected_item = None
     selected_img = None
     selected_dimensions = None
@@ -9419,12 +9573,17 @@ def main():
                     token_state_key = f"_{prefix}_expected_token"
                     st.session_state[token_state_key] = token
                     editor_transform = current_editor_transform(component_key, token, prefix)
+                    neighbours, nearby_assets = _nearby_previews(preview_items, preview_index)
+                    active_digest = selected_digest
                     editor = get_image_editor_component()
                     _reserve_editor_space()
                     with st.container(key="preview_surface"):
                         editor_result = editor(
                             data={
                                 "token": token,
+                                "item_id": str(selected_item["id"]),
+                                "digest": selected_digest,
+                                "neighbours": neighbours,
                                 "image": editor_image_data_url(selected_digest, selected_item["image"]),
                                 "visible_fit": visible_artwork_fit(selected_digest, selected_item["image"]),
                                 "next_smart_fit": _next_smart_fit(saved_edit),
@@ -10011,6 +10170,7 @@ def main():
                     st.info("Adicione as artes para montar a folha de impressão.")
 
     brand.render_footer()
+    _send_nearby_previews(nearby_assets, active_digest)
 
 
 if __name__ == "__main__":
