@@ -1042,6 +1042,27 @@ def visible_artwork_fit(image_digest: str, _data: bytes) -> dict | None:
     }
 
 
+def _smart_preset(item: dict, profile: dict, mode: str) -> dict:
+    """Usa a mesma geometria da centralização do editor em unidades físicas."""
+    result = {"smart_preset": True, "zoom": 1.0, "offset_x": 0.0, "offset_y": 0.0}
+    data = item.get("image")
+    if not data:
+        return result
+    digest = item.get("image_digest") or hashlib.sha256(data).hexdigest()
+    fit = visible_artwork_fit(digest, data)
+    if not fit:
+        return result
+    shape = profile.get("shape", "circle")
+    if shape == "circle" and fit.get("detected_circle"):
+        fit = fit["detected_circle"]
+    w, h = get_image_dimensions(digest, data)
+    basis = max(w, h) if mode == "art" else min(w, h)
+    zoom = min(20.0, max(0.01, fit[shape if mode == "art" else "cut"]))
+    scale = float(profile[mode]) * zoom / basis
+    result.update(zoom=zoom, offset_x=fit["x"] * w * scale, offset_y=fit["y"] * h * scale)
+    return result
+
+
 def _encode_pool_thumbnail(image_bytes: bytes, size: int = 96) -> str:
     """Cria a miniatura do Pool usando decodificação reduzida quando disponível."""
     with Image.open(io.BytesIO(image_bytes)) as source:
@@ -2788,9 +2809,7 @@ def _batch_activate_art_area_preserving_transform(item: dict, spec: ButtonSpec) 
             edit["fit_cut_checked"] = False
             edit["fit_art_checked"] = True
             edit["manual_transform_active"] = False
-            edit["zoom"] = 1.0
-            edit["offset_x"] = 0.0
-            edit["offset_y"] = 0.0
+            edit.update(_smart_preset(item, profile, "art"))
             edit["transform_revision"] = int(edit.get("transform_revision", 0) or 0) + 1
             edit["event_seq"] = int(edit.get("event_seq", 0) or 0) + 1
             changed.update({
@@ -2936,7 +2955,7 @@ def apply_batch_artwork_settings(
                 # Analisa o enquadramento de destino sem alterar a arte se a leitura falhar.
                 target = dict(item, edit=dict(edit))
                 if framing_mode == "art":
-                    target["edit"].update(fit_basis_mode="art", zoom=1.0, offset_x=0.0, offset_y=0.0)
+                    target["edit"].update(fit_basis_mode="art", **_smart_preset(item, profile, "art"))
                 else:
                     _batch_activate_art_area_preserving_transform(target, spec)
                 item_color = artwork_edge_color(target, spec) or predominant_artwork_color(item)
@@ -2976,9 +2995,7 @@ def apply_batch_artwork_settings(
                 edit["fit_cut_checked"] = True
                 edit["fit_art_checked"] = False
                 edit["manual_transform_active"] = False
-                edit["zoom"] = 1.0
-                edit["offset_x"] = 0.0
-                edit["offset_y"] = 0.0
+                edit.update(_smart_preset(item, profile, framing_mode))
                 edit["transform_revision"] = int(edit.get("transform_revision", 0) or 0) + 1
                 edit["event_seq"] = int(edit.get("event_seq", 0) or 0) + 1
                 edit["scale_reference_spec"] = profile
@@ -2997,9 +3014,7 @@ def apply_batch_artwork_settings(
                 edit["fit_cut_checked"] = False
                 edit["fit_art_checked"] = True
                 edit["manual_transform_active"] = False
-                edit["zoom"] = 1.0
-                edit["offset_x"] = 0.0
-                edit["offset_y"] = 0.0
+                edit.update(_smart_preset(item, profile, framing_mode))
                 edit["transform_revision"] = int(edit.get("transform_revision", 0) or 0) + 1
                 edit["event_seq"] = int(edit.get("event_seq", 0) or 0) + 1
                 edit["scale_reference_spec"] = profile
@@ -4237,6 +4252,7 @@ def _on_fit_mode_changed(
         if item is not None:
             edit = item.setdefault("edit", {})
             edit["manual_transform_active"] = False
+            edit["smart_preset"] = True
             edit["fit_basis_mode"] = selected_mode
             edit["fit_cut_checked"] = selected_mode == "cut"
             edit["fit_art_checked"] = selected_mode == "art"
@@ -4326,7 +4342,7 @@ def render_fit_mode_controls(
         key=cut_key,
         on_change=_on_fit_mode_changed,
         args=("cut", cut_key, art_key, prefix, item_id),
-        help="Usa a guia Corte como referência de escala. Com um fundo de borda ativo, a imagem principal continua visível somente até a guia Arte.",
+        help="Centraliza e redimensiona a arte até a guia Corte. O preenchimento é desativado.",
     )
     render_touch_checkbox(
         "Encaixar na área da arte",
@@ -4335,7 +4351,7 @@ def render_fit_mode_controls(
         args=("art", art_key, cut_key, prefix, item_id),
         help="Redimensiona para caber integralmente na guia da arte e centraliza o enquadramento.",
     )
-    st.caption("Você pode alterar o enquadramento com os presets, arrastar a imagem ou usar as alças de zoom. Cada arte mantém seus próprios ajustes.")
+    st.caption("Ao escolher uma guia, a arte é centralizada e redimensionada automaticamente. Arraste ou use o zoom para ajustar à mão.")
     return str(st.session_state.get(basis_key, "cut"))
 
 
@@ -7043,12 +7059,11 @@ def ensure_artwork_edit_state(
 
         if preset_active:
             saved["manual_transform_active"] = False
-            # Preset ativo sempre cobre a guia correspondente, em qualquer
-            # tamanho. Isso impede que Fill-to-Cut inicial fique com zoom < 100%
-            # ao converter entre bottons com proporções Corte/Segurança distintas.
-            saved["zoom"] = 1.0
-            saved["offset_x"] = 0.0
-            saved["offset_y"] = 0.0
+            # Projetos anteriores mantêm o enquadramento original até uma nova escolha.
+            if saved.get("smart_preset"):
+                saved.update(_smart_preset(item, target_profile, mode))
+            else:
+                saved.update(zoom=1.0, offset_x=0.0, offset_y=0.0)
             saved["scale_reference_spec"] = target_profile
             saved["scale_reference_diameter"] = float(spec.safe)
             _safety_relative_transform(saved, target_profile)
@@ -7220,6 +7235,7 @@ def _new_artwork_pool_entry(item_id: int, file_name: str, image_bytes: bytes, di
             "safety_relative_offset_y": 0.0,
             "safety_transform_schema": 1,
             "initial_cut_fit_schema": 4,
+            "smart_preset": True,
             "background_mode": "Cor sólida",
             "blur_strength": 0.5,
             "background": "#FFFFFF",
@@ -7229,6 +7245,7 @@ def _new_artwork_pool_entry(item_id: int, file_name: str, image_bytes: bytes, di
             "background_image_name": "",
             "custom_background_active": False,
             "custom_background_pending": False,
+            "background_upload_revision": 0,
             "custom_background_revision": 0,
             **IMAGE_ADJUSTMENT_DEFAULTS,
         },
@@ -8119,49 +8136,9 @@ def main():
                         thumb_digest, thumb_url = prepared_item
                         item_id = next_id
                         next_id += 1
-                        st.session_state["artwork_items"].append({
-                            "id": item_id,
-                            "name": file_name,
-                            "image": image_bytes,
-                            "image_digest": thumb_digest or digest,
-                            "original_image": image_bytes,
-                            "original_image_digest": thumb_digest or digest,
-                            "thumbnail_data_url": thumb_url,
-                            "qty": 1,
-                            "edit": {
-                                # Regra inicial: toda nova arte começa em Preencher até o Corte.
-                                # Um gesto manual desativa explicitamente esse preset.
-                                "zoom": 1.0,
-                                "initial_safety_relative_zoom": float(spec.cut) / max(float(spec.safe), 1e-9),
-                                "offset_x": 0.0,
-                                "offset_y": 0.0,
-                                "transform_revision": 0,
-                                "event_seq": 0,
-                                "fit_basis_mode": "cut",
-                                "fit_cut_checked": True,
-                                "fit_art_checked": False,
-                                "manual_transform_active": False,
-                                "scale_reference_spec": _button_scale_profile(spec),
-                                "scale_reference_diameter": float(spec.safe),
-                                "safety_relative_zoom": float(spec.cut) / max(float(spec.safe), 1e-9),
-                                "safety_relative_offset_x": 0.0,
-                                "safety_relative_offset_y": 0.0,
-                                "safety_transform_schema": 1,
-                                "initial_cut_fit_schema": 4,
-                                "background_mode": "Cor sólida",
-                                "blur_strength": 0.5,
-                                "background": "#FFFFFF",
-                                "blur_base_color": "#FFFFFF",
-                                "background_image_bytes": None,
-                                "background_image_digest": "",
-                                "background_image_name": "",
-                                "custom_background_active": False,
-                                "custom_background_pending": False,
-                                "background_upload_revision": 0,
-                                "custom_background_revision": 0,
-                                **IMAGE_ADJUSTMENT_DEFAULTS,
-                            },
-                        })
+                        st.session_state["artwork_items"].append(
+                            _new_artwork_pool_entry(item_id, file_name, image_bytes, thumb_digest or digest, thumb_url, spec)
+                        )
                         added_ids.append(item_id)
                         processed_signatures.add(signature)
 
