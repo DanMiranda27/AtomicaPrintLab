@@ -899,8 +899,8 @@ def get_image_dimensions(image_digest: str, data: bytes) -> tuple[int, int]:
     return max(1, round(width * factor)), max(1, round(height * factor))
 
 
-def _white_inside_black_ring(source: Image.Image, cx: float, cy: float, radius: float) -> float | None:
-    """Mede o limite interno de uma linha preta estreita com fundo branco contínuo."""
+def _inside_dark_ring(source: Image.Image, cx: float, cy: float, radius: float) -> float | None:
+    """Mede o limite interno de um contorno escuro pela mudança de cor ao longo do círculo."""
     if radius < 16:
         return None
     if source.mode not in ("RGB", "RGBA"):
@@ -922,23 +922,30 @@ def _white_inside_black_ring(source: Image.Image, cx: float, cy: float, radius: 
                     return pixel[:3]
             return None
 
-        # Procura preto apenas junto ao perímetro estimado. A faixa interna
-        # precisa voltar ao branco logo em seguida e permanecer branca.
+        # A linha deve começar junto à borda externa. Meça o contraste
+        # contra a tinta mais escura para aceitar também fundos coloridos.
         distance = radius + max(2, radius * 0.012)
-        black = None
+        start = None
+        darkest = 255
         while distance >= radius - max_width - max(2, radius * 0.02):
             rgb = read(distance)
-            if black is None:
+            if start is None:
                 if rgb and max(rgb) < 85:
-                    black = distance
+                    start = distance
+                    darkest = max(rgb)
                 elif distance < radius - max(2, radius * 0.02):
                     break
-            elif rgb and min(rgb) >= 240:
-                if (black - distance <= max_width
-                        and all(min(read(distance - max(1, radius * gap)) or (0,)) >= 235
-                                for gap in (0.008, 0.022, 0.04))):
-                    radii.append(distance)
-                break
+            elif rgb:
+                level = max(rgb)
+                darkest = min(darkest, level)
+                if level >= darkest + 32:
+                    # Descarte ruído JPEG e detalhes que tocam o contorno.
+                    probes = [read(distance - max(1, radius * gap))
+                              for gap in (0.008, 0.022, 0.04)]
+                    if all(p and max(p) >= darkest + 32 for p in probes):
+                        if start - distance <= max_width:
+                            radii.append(distance)
+                        break
             distance -= step
     if len(radii) < 96:
         return None
@@ -1035,7 +1042,7 @@ def _outer_artwork_circle(source: Image.Image) -> dict | None:
         if len(sectors) < 21 or min(cx, cy, sw-cx, sh-cy) < radius - 2:
             continue
         outer = radius * scale
-        inner = _white_inside_black_ring(source, cx * width / sw, cy * height / sh, outer)
+        inner = _inside_dark_ring(source, cx * width / sw, cy * height / sh, outer)
         diameter = 2 * (inner if inner is not None else outer)
         return {"x": 0.5 - cx / sw, "y": cy / sh - 0.5,
                 "circle": max(width, height) / diameter,
@@ -3549,7 +3556,7 @@ def _edge_color(data: bytes, shape: str, diameter: float, mode: str,
     radius = diameter / (2 * scale)
     # Também cobre projetos antigos ou enquadramentos manuais ainda sobre a linha.
     if shape == "circle":
-        inner = _white_inside_black_ring(image, cx, cy, radius)
+        inner = _inside_dark_ring(image, cx, cy, radius)
         if inner is not None:
             radius = inner
     counts = {}
