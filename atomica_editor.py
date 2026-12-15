@@ -1418,6 +1418,69 @@ def _make_backdrop_source(source: Image.Image, bg: str) -> Image.Image:
     return opaque
 
 
+_FILL_MODES = {"Cor sólida": "color", "Imagem desfocada": "blur",
+               "Espelhamento": "mirror", "Degradê inteligente": "gradient"}
+
+
+def _extend_art_edge(image, shape, radius, mode):
+    """Prolonga a arte já posicionada. Só escreve na faixa externa."""
+    import numpy as np
+
+    src = np.asarray(image)
+    dst = src.copy()
+    n = image.width
+    center = n / 2
+    square = shape == "square"
+    if radius < 1 or center <= radius:
+        return image
+
+    def sample(x, y):
+        return src[np.clip(np.floor(y + center).astype(int), 0, n-1),
+                   np.clip(np.floor(x + center).astype(int), 0, n-1)]
+
+    # Média circular de uma faixa estreita. Repetir as pontas evita
+    # uma emenda no ângulo zero. O canvas usa a mesma janela de 40 graus.
+    count, span = 2048, 114
+    if mode == "gradient":
+        angle = np.arange(count) * (math.tau / count)
+        u, v = np.cos(angle), np.sin(angle)
+        if square:
+            norm = np.maximum(abs(u), abs(v))
+            u, v = u / norm, v / norm
+        strip = np.zeros((count, 3), dtype=float)
+        for depth in (0, .015, .03, .045):
+            r = max(0, radius * (1-depth) - .75)
+            strip += sample(u*r, v*r)[:, :3]
+        wrap = np.concatenate((strip[-span:], strip, strip[:span]))
+        sums = np.vstack((np.zeros(3), wrap.cumsum(axis=0)))
+        k = 2*span + 1
+        smooth = (sums[k:] - sums[:-k]) / (4*k)
+
+    # Blocos limitam o uso de memória em impressões de alta resolução.
+    axis = np.arange(n) + .5 - center
+    for top in range(0, n, 96):
+        x, y = np.broadcast_arrays(axis, axis[top:top+96, None])
+        d = np.maximum(abs(x), abs(y)) if square else np.hypot(x, y)
+        ring = (d > radius) & (d <= center + 1)
+        x, y, d = x[ring], y[ring], d[ring]
+        if mode == "mirror":
+            if square:
+                x = np.sign(x) * np.minimum(abs(x), 2*radius-abs(x))
+                y = np.sign(y) * np.minimum(abs(y), 2*radius-abs(y))
+            else:
+                factor = (2*radius-d) / d
+                x, y = x*factor, y*factor
+            colors = sample(x, y)[:, :3]
+        else:
+            factor = (radius-.75) / d
+            local = sample(x*factor, y*factor)[:, :3]
+            index = np.rint(np.arctan2(y, x) * count/math.tau).astype(int) % count
+            t = np.minimum(1, (d-radius)/(center-radius))[:, None]
+            colors = np.rint(local + (smooth[index]-local)*t)
+        dst[top:top+96, :, :3][ring] = colors
+    return Image.fromarray(dst)
+
+
 def render_artwork(
     spec: ButtonSpec,
     img: Image.Image | None,
@@ -1437,7 +1500,7 @@ def render_artwork(
     pixels = max(1, round(spec.cut * ppm))
     center = pixels / 2
     background_mode = background_mode or ("blur" if fit_mode == "art" and blur_fill else "color")
-    if background_mode not in {"color", "blur"}:
+    if background_mode not in {"color", "blur", "mirror", "gradient"}:
         background_mode = "color"
 
     base = Image.new("RGBA", (pixels, pixels), (*ImageColor.getrgb(bg), 255))
@@ -1498,7 +1561,8 @@ def render_artwork(
                 ppm,
                 center,
             )
-        if effective_fit_mode == "art" or background_image is not None:
+        extend = background_image is None and background_mode in {"mirror", "gradient"}
+        if not extend and (effective_fit_mode == "art" or background_image is not None):
             visible_diameter = spec.art if (effective_fit_mode == "art" or background_image is not None) else spec.cut
             visible_mask = _shape_mask(spec.shape, (pixels, pixels), visible_diameter * ppm)
             foreground.putalpha(ImageChops.multiply(foreground.getchannel("A"), visible_mask))
@@ -1506,6 +1570,8 @@ def render_artwork(
         composed = base.convert("RGBA")
         composed.alpha_composite(foreground)
         base = composed.convert("RGB")
+        if extend:
+            base = _extend_art_edge(base, spec.shape, spec.art * ppm / 2, background_mode)
     else:
         base = base.convert("RGB")
 
@@ -1791,7 +1857,7 @@ def build_atomica_project_cover(artwork_items, settings) -> bytes:
         background_bytes = edit.get("background_image_bytes")
         background_digest = hashlib.sha256(background_bytes).hexdigest() if background_bytes else ""
         background_label = str(edit.get("background_mode", "Cor sólida"))
-        background_mode = "blur" if background_label == "Imagem desfocada" else "color"
+        background_mode = _FILL_MODES.get(background_label, "color")
         background_color = "#FFFFFF" if background_label == "Sem preenchimento" else str(
             edit.get("blur_base_color" if background_mode == "blur" else "background", "#FFFFFF")
         )
@@ -3048,7 +3114,7 @@ def apply_batch_artwork_settings(
                     previous_mode = str(edit.get("background_image_previous_fill_mode", "Cor sólida"))
                 if previous_mode == "Sem preenchimento":
                     previous_mode = str(edit.get("fit_cut_previous_fill_mode", "Cor sólida"))
-                if previous_mode not in {"Cor sólida", "Imagem desfocada"}:
+                if previous_mode not in _FILL_MODES:
                     previous_mode = "Cor sólida"
                 edit["fit_cut_previous_fill_mode"] = previous_mode
                 _clear_custom_background_layer()
@@ -3090,7 +3156,7 @@ def apply_batch_artwork_settings(
                 })
                 if str(edit.get("background_mode", "")) == "Sem preenchimento":
                     restored = str(edit.pop("fit_cut_previous_fill_mode", "Cor sólida"))
-                    if restored not in {"Cor sólida", "Imagem desfocada"}:
+                    if restored not in _FILL_MODES:
                         restored = "Cor sólida"
                     edit["background_mode"] = restored
                     changed_fields.update({"background_mode", "fit_cut_previous_fill_mode"})
@@ -3131,7 +3197,7 @@ def apply_batch_artwork_settings(
                     previous_mode = str(edit.get("background_image_previous_fill_mode", "Cor sólida"))
                 if previous_mode == "Sem preenchimento":
                     previous_mode = str(edit.get("fit_cut_previous_fill_mode", "Cor sólida"))
-                if previous_mode not in {"Cor sólida", "Imagem desfocada"}:
+                if previous_mode not in _FILL_MODES:
                     previous_mode = "Cor sólida"
                 edit["background_image_previous_fill_mode"] = previous_mode
                 edit.pop("fit_cut_previous_fill_mode", None)
@@ -4232,7 +4298,7 @@ def remaining_slots_to_fill(page_capacity: int, total_quantity: int) -> int:
 def _restore_individual_fill_after_cut(edit: dict, prefix: str) -> str:
     """Restaura o último preenchimento utilizável ao sair do modo Corte."""
     previous = edit.pop("fit_cut_previous_fill_mode", None)
-    if previous not in {"Cor sólida", "Imagem desfocada"}:
+    if previous not in _FILL_MODES:
         previous = "Cor sólida"
     edit["background_mode"] = previous
     edit["custom_background_pending"] = False
@@ -4254,11 +4320,11 @@ def _deactivate_individual_fill_for_cut(item_id: int, prefix: str, edit: dict) -
     """
     current_mode = str(edit.get("background_mode", "Cor sólida"))
     previous_mode = edit.get("fit_cut_previous_fill_mode")
-    if current_mode in {"Cor sólida", "Imagem desfocada"}:
+    if current_mode in _FILL_MODES:
         previous_mode = current_mode
     elif current_mode == "Fundo personalizado":
         previous_mode = edit.get("background_image_previous_fill_mode", previous_mode)
-    if previous_mode not in {"Cor sólida", "Imagem desfocada"}:
+    if previous_mode not in _FILL_MODES:
         previous_mode = "Cor sólida"
     edit["fit_cut_previous_fill_mode"] = previous_mode
 
@@ -4551,7 +4617,7 @@ def make_artwork_background_mode_callback(item_id: int, prefix: str):
     def _apply_mode():
         mode_key = f"{prefix}_background_mode"
         selected_mode = str(st.session_state.get(mode_key, "Cor sólida"))
-        valid_modes = {"Cor sólida", "Imagem desfocada", "Fundo personalizado"}
+        valid_modes = {*_FILL_MODES, "Fundo personalizado"}
         if selected_mode not in valid_modes:
             selected_mode = "Cor sólida"
             st.session_state[mode_key] = selected_mode
@@ -4569,9 +4635,9 @@ def make_artwork_background_mode_callback(item_id: int, prefix: str):
             # removida. Se o modo personalizado já estava ativo/pendente,
             # preservar o modo anterior em vez de gravar "Fundo personalizado".
             previous_mode = edit.get("background_image_previous_fill_mode")
-            if previous_mode not in {"Cor sólida", "Imagem desfocada"}:
+            if previous_mode not in _FILL_MODES:
                 current_mode = str(edit.get("background_mode", "Cor sólida"))
-                previous_mode = current_mode if current_mode in {"Cor sólida", "Imagem desfocada"} else "Cor sólida"
+                previous_mode = current_mode if current_mode in _FILL_MODES else "Cor sólida"
                 edit["background_image_previous_fill_mode"] = previous_mode
 
             edit["background_mode"] = "Fundo personalizado"
@@ -4854,7 +4920,7 @@ def _nearby_previews(items, index):
             "step": step, "id": str(item["id"]), "digest": digest,
             "custom": custom or "", "backdrop": backdrop, "bg": bg,
             "fit_mode": edit.get("fit_basis_mode", "cut"),
-            "background_mode": "blur" if blur else "color",
+            "background_mode": _FILL_MODES.get(mode, "color"),
             "blur_mm": float(edit.get("blur_strength", 0.5)),
             "transform": {"zoom": edit.get("zoom", 1.0),
                           "off_x": edit.get("offset_x", 0.0),
@@ -5358,6 +5424,77 @@ def get_image_editor_component():
           });
           ctx.restore();
         }
+        // Mesma geometria de _extend_art_edge. A camada não contém guias.
+        function extendArtEdge(layer, radius, cut, square, mode) {
+          const n = layer.width, c = n/2, src = layer.data;
+          if (radius < 1 || cut <= radius) return;
+          const idx = (x,y) => 4*(Math.floor(c+y)*n + Math.floor(c+x));
+          const count = 2048, span = 114, tau = 2*Math.PI;
+          const smooth = new Float64Array(3*count);
+          if (mode === 'gradient') {
+            const strip = new Float64Array(3*count);
+            for (let i=0; i<count; i++) {
+              const angle = i*tau/count;
+              let u = Math.cos(angle), v = Math.sin(angle);
+              const norm = square ? Math.max(Math.abs(u),Math.abs(v)) : 1;
+              for (const depth of [0,.015,.03,.045]) {
+                const r = Math.max(0,radius*(1-depth)-.75)/norm;
+                const p = idx(u*r,v*r);
+                for (let j=0;j<3;j++) strip[i*3+j] += src[p+j];
+              }
+            }
+            for (let j=0;j<3;j++) {
+              let sum = 0;
+              for (let i=-span;i<=span;i++) sum += strip[((i+count)%count)*3+j];
+              for (let i=0;i<count;i++) {
+                smooth[i*3+j] = sum/(4*(2*span+1));
+                sum += strip[((i+span+1)%count)*3+j]-strip[((i-span+count)%count)*3+j];
+              }
+            }
+          }
+          const input = src.slice();
+          for (let row=0;row<n;row++) {
+            const y = row+.5-c, ay = Math.abs(y);
+            if (ay>cut+1) continue;
+            for (let col=0;col<n;col++) {
+              const x = col+.5-c, ax = Math.abs(x);
+              const d = square ? Math.max(ax,ay) : Math.sqrt(x*x+y*y);
+              if (d<=radius || d>cut+1) continue;
+              const dest = 4*(row*n+col);
+              if (mode==='mirror') {
+                const f = (2*radius-d)/d;
+                const p = square ? idx(Math.sign(x)*Math.min(ax,2*radius-ax),
+                                       Math.sign(y)*Math.min(ay,2*radius-ay)) : idx(x*f,y*f);
+                for (let j=0;j<3;j++) src[dest+j] = input[p+j];
+              } else {
+                const f = (radius-.75)/d, p = idx(x*f,y*f);
+                const k = 3*((Math.round(Math.atan2(y,x)*count/tau)+count)%count);
+                const t = Math.min(1,(d-radius)/(cut-radius));
+                for (let j=0;j<3;j++) src[dest+j] = input[p+j]+(smooth[k+j]-input[p+j])*t;
+              }
+            }
+          }
+        }
+        function drawExtended(view) {
+          const cfg = getCfg(), rect = getRect(view,activeFitMode()==='art');
+          const layer = instance.edgeLayer || (instance.edgeLayer=document.createElement('canvas'));
+          const key = [instance.token,cfg.bg,cfg.shape,cfg.background_mode,cfg.art,cfg.cut,
+                       view.ppm,rect.x,rect.y,rect.w,rect.h].join('|');
+          if (layer.edgeKey!==key || layer.edgeImage!==instance.image.src) {
+            if (layer.width!==side) layer.width=layer.height=side;
+            const g = layer.getContext('2d',{willReadFrequently:true});
+            g.fillStyle=cfg.bg || '#FFFFFF';
+            g.fillRect(0,0,side,side);
+            g.drawImage(instance.image,rect.x,rect.y,rect.w,rect.h);
+            const pixels=g.getImageData(0,0,side,side);
+            extendArtEdge(pixels,cfg.art*view.ppm/2,cfg.cut*view.ppm/2,cfg.shape==='square',cfg.background_mode);
+            g.putImageData(pixels,0,0);
+            layer.edgeKey=key;
+            layer.edgeImage=instance.image.src;
+          }
+          ctx.drawImage(layer,0,0);
+          return rect;
+        }
         function draw() {
           const cfg = getCfg();
           ctx.clearRect(0,0,side,side);
@@ -5386,7 +5523,9 @@ def get_image_editor_component():
             if (blurredBackdrop) ctx.drawImage(blurredBackdrop, 0, 0);
           }
           let selectedRect;
-          if (activeFitMode() === 'art' || instance.customBackgroundReady) {
+          if (!instance.customBackgroundReady && ['mirror','gradient'].includes(cfg.background_mode)) {
+            selectedRect = drawExtended(view);
+          } else if (activeFitMode() === 'art' || instance.customBackgroundReady) {
             // A borda personalizada fica visível no anel Arte–Corte, mas a
             // escala e o zoom da arte principal continuam sob controle do usuário.
             ctx.save();
@@ -6731,7 +6870,7 @@ def build_batch_button_art_png_zip(
                     background_mode = "blur"
                 else:
                     bg = str(edit.get("background", "#FFFFFF"))
-                    background_mode = "color"
+                    background_mode = _FILL_MODES.get(background_label, "color")
 
                 fit_mode = str(edit.get("fit_basis_mode", "cut"))
                 if fit_mode not in {"cut", "art"}:
@@ -7137,9 +7276,9 @@ def set_artwork_custom_background(item_id: int, upload_key: str) -> None:
                 return
             if not bool(edit.get("custom_background_active", False)):
                 previous_mode = edit.get("background_image_previous_fill_mode")
-                if previous_mode not in {"Cor sólida", "Imagem desfocada"}:
+                if previous_mode not in _FILL_MODES:
                     current_mode = str(edit.get("background_mode", "Cor sólida"))
-                    previous_mode = current_mode if current_mode in {"Cor sólida", "Imagem desfocada"} else "Cor sólida"
+                    previous_mode = current_mode if current_mode in _FILL_MODES else "Cor sólida"
                 edit["background_image_previous_fill_mode"] = previous_mode
             edit["background_image_bytes"] = data
             edit["background_image_digest"] = digest
@@ -7200,7 +7339,7 @@ def remove_artwork_custom_background(
     edit["background_upload_revision"] = int(edit.get("background_upload_revision", 0) or 0) + 1
     previous_fill_mode = edit.pop("background_image_previous_fill_mode", None)
     if restore_previous_fill_mode:
-        restored_mode = previous_fill_mode if previous_fill_mode in {"Cor sólida", "Imagem desfocada"} else "Cor sólida"
+        restored_mode = previous_fill_mode if previous_fill_mode in _FILL_MODES else "Cor sólida"
         edit["background_mode"] = restored_mode
         st.session_state[f"artwork_{int(item_id)}_background_mode"] = restored_mode
 
@@ -7295,7 +7434,7 @@ def ensure_artwork_edit_state(
             # preenchimento anterior em cada rerun, pois o uploader depende
             # dessa seleção para aparecer.
             previous_mode = saved.get("background_image_previous_fill_mode")
-            if previous_mode not in {"Cor sólida", "Imagem desfocada"}:
+            if previous_mode not in _FILL_MODES:
                 saved["background_image_previous_fill_mode"] = "Cor sólida"
         else:
             saved["background_mode"] = str(
@@ -8858,7 +8997,7 @@ def main():
         custom_background_bytes, custom_background_digest = _custom_background_payload(saved_edit)
         has_custom_background = bool(custom_background_bytes and custom_background_digest)
         background_label = str(saved_edit.get("background_mode", "Cor sólida"))
-        background_mode = "blur" if background_label == "Imagem desfocada" else "color"
+        background_mode = _FILL_MODES.get(background_label, "color")
         if background_label == "Sem preenchimento":
             bg = "#FFFFFF"
         else:
@@ -9383,7 +9522,7 @@ def main():
                                 current_background_mode = _restore_individual_fill_after_cut(current_edit, prefix)
                             background_label = st.radio(
                                 "Modo de preenchimento",
-                                ["Cor sólida", "Imagem desfocada", "Fundo personalizado"],
+                                [*_FILL_MODES, "Fundo personalizado"],
                                 key=f"{prefix}_background_mode",
                                 on_change=make_artwork_background_mode_callback(item_id, prefix),
                                 horizontal=False,
@@ -9445,6 +9584,10 @@ def main():
                                     key=color_component_key,
                                 )
 
+                        elif background_label == "Espelhamento":
+                            st.caption("Reflete a faixa interna da arte até o corte. Ajuste o zoom para que a imagem alcance a guia Arte.")
+                        elif background_label == "Degradê inteligente":
+                            st.caption("Parte da cor de cada ponto da guia Arte e mistura os tons vizinhos até o corte.")
                         elif background_label == "Fundo personalizado":
                             with st.container(border=True):
                                 st.caption("A imagem ocupa a região entre a guia Arte e a guia Corte; a arte principal permanece ajustável e limitada à guia Arte.")
@@ -10006,7 +10149,7 @@ def main():
                         ensure_artwork_edit_state(entry, spec, sync_session=False)
                     edit = entry.get("edit", {})
                     item_background_label = str(edit.get("background_mode", "Cor sólida"))
-                    item_background_mode = "blur" if item_background_label == "Imagem desfocada" else "color"
+                    item_background_mode = _FILL_MODES.get(item_background_label, "color")
                     if item_background_label == "Sem preenchimento":
                         item_bg = "#FFFFFF"
                     else:
