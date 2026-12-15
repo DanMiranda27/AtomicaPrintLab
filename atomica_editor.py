@@ -4634,7 +4634,7 @@ def _commit_artwork_editor_state(item_id: int) -> None:
     if artwork is None:
         return
     prefix = ensure_artwork_edit_state(artwork, sync_session=False)
-    component_key = f"main_visual_image_editor_{int(item_id)}"
+    component_key = "main_visual_image_editor"
     token_state_key = f"_{prefix}_expected_token"
     result = st.session_state.get(component_key)
     transform = _component_value(result, "transform")
@@ -4726,6 +4726,42 @@ def render_guide_legend() -> None:
 
 
 
+@st.cache_data(show_spinner=False)
+def _preview_logo_css():
+    """Usa a marca local em tamanho de tela, sem uma requisição por troca."""
+    with Image.open(brand.SIDEBAR_LOGO_FILE if brand.SIDEBAR_LOGO_FILE.exists() else brand.ICON_FILE) as logo:
+        logo.thumbnail((320, 320), Image.Resampling.LANCZOS)
+        buffer = io.BytesIO()
+        logo.save(buffer, "WEBP", quality=92)
+    encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+    return f'url("data:image/webp;base64,{encoded}")'
+
+
+@st.cache_data(show_spinner=False)
+def _reserve_editor_space():
+    # O espaço precisa existir antes de o componente ser montado pelo Streamlit.
+    st.markdown("""<style>
+      .st-key-preview_surface {
+        display:grid !important; grid-template-columns:minmax(0,1fr);
+        gap:0 !important; isolation:isolate;
+      }
+      .st-key-preview_surface::before {
+        content:""; grid-area:1/1; align-self:start; justify-self:center;
+        width:100%; max-width:606px; aspect-ratio:1; margin-bottom:96px;
+        border-radius:16px; pointer-events:none;
+        background:__LOGO__ center / min(36%,168px) auto no-repeat,
+                   linear-gradient(145deg,#0C1B30,#132A45);
+      }
+      .st-key-preview_surface > div { grid-area:1/1; min-width:0; z-index:1; }
+      @media (max-height:850px) and (min-width:901px) {
+        .st-key-preview_surface::before { max-width:536px; }
+      }
+      @media (max-width:760px) {
+        .st-key-preview_surface::before { max-width:100%; margin-bottom:144px; }
+      }
+    </style>""".replace("__LOGO__", _preview_logo_css()), unsafe_allow_html=True)
+
+
 @st.cache_resource(show_spinner=False)
 def get_image_editor_component():
     """Editor visual persistente: mantém DOM e transformação entre reruns do Streamlit."""
@@ -4748,6 +4784,12 @@ def get_image_editor_component():
       touch-action:none; user-select:none; -webkit-user-select:none;
       box-shadow:0 8px 24px rgba(0,0,0,.22);
     }
+    .atomica-editor-stage[aria-busy="true"]::after {
+      content:""; position:absolute; inset:0;
+      background:__LOGO__ center / min(36%,168px) auto no-repeat;
+      filter:drop-shadow(0 0 1px rgba(255,255,255,.96)) drop-shadow(0 0 1.8px rgba(255,255,255,.42));
+    }
+    .atomica-editor-stage[aria-busy="true"] canvas { visibility:hidden; }
     .atomica-editor-canvas.moving { cursor:grabbing; }
     .atomica-editor-canvas.resizing { cursor:nwse-resize; }
     .atomica-editor-toolbar {
@@ -4886,6 +4928,8 @@ def get_image_editor_component():
         rootElement.replaceChildren();
         const stage = document.createElement('div');
         stage.className = 'atomica-editor-stage';
+        stage.setAttribute('aria-busy', 'true');
+        instance.stage = stage;
         const canvas = document.createElement('canvas');
         canvas.className = 'atomica-editor-canvas';
         canvas.width = side;
@@ -5212,6 +5256,9 @@ def get_image_editor_component():
           ctx.restore();
           drawGuides(view);
           drawTransformBox(selectedRect);
+          if (!instance.customPending && !instance.backdropPending) {
+            stage.setAttribute('aria-busy', 'false');
+          }
           updateStatus();
         }
         instance.draw = draw;
@@ -5359,9 +5406,15 @@ def get_image_editor_component():
           instance.blurCanvasSignature = null; draw();
         };
         instance.backdropImage.onload = () => {
+          instance.backdropPending = false;
           instance.backdropReady = true; instance.blurCanvasSignature = null; draw();
         };
+        instance.backdropImage.onerror = () => {
+          instance.backdropPending = false;
+          instance.backdropReady = false; draw();
+        };
         instance.image.onerror = () => {
+          stage.setAttribute('aria-busy', 'false');
           ctx.fillStyle='#FFFFFF'; ctx.fillRect(0,0,side,side);
           ctx.fillStyle='#A33'; ctx.font='22px sans-serif';
           ctx.fillText('Não foi possível carregar a imagem',30,side/2);
@@ -5510,6 +5563,8 @@ def get_image_editor_component():
         // Uma nova imagem ou preset de enquadramento inicia a partir do estado
         // canônico enviado pelo Python. Eventos de uma revisão anterior deixam
         // de poder restaurar um zoom/deslocamento antigo.
+        clearTimeout(instance.wheelTimer);
+        instance.wheelTimer = null;
         instance.token = incomingToken;
         instance.transformRevision = incomingRevision;
         instance.state = incomingTransform;
@@ -5557,13 +5612,19 @@ def get_image_editor_component():
         : 'Centralizar e redimensionar até a guia ' + targetGuide + '. Clique novamente para alternar.';
       const nextImageSrc = String(cfg.image || '');
       if (nextImageSrc && nextImageSrc !== instance.imageSrc) {
+        instance.stage.setAttribute('aria-busy', 'true');
         instance.imageSrc = nextImageSrc;
         instance.imageReady = false;
         instance.blurCanvasSignature = null;
         instance.image.src = nextImageSrc;
       }
       const nextBackdropSrc = String(cfg.backdrop_image || '');
-      if (nextBackdropSrc && nextBackdropSrc !== instance.backdropSrc) {
+      if (!nextBackdropSrc) {
+        instance.backdropPending = false;
+        instance.backdropReady = false;
+        instance.backdropSrc = '';
+      } else if (nextBackdropSrc !== instance.backdropSrc) {
+        instance.backdropPending = true;
         instance.backdropSrc = nextBackdropSrc;
         instance.backdropReady = false;
         instance.blurCanvasSignature = null;
@@ -5577,6 +5638,7 @@ def get_image_editor_component():
         nextCustomBackgroundSrc !== instance.customBackgroundSrc ||
         nextCustomBackgroundRevision !== instance.customBackgroundRevision
       ) {
+        instance.customPending = Boolean(nextCustomBackgroundSrc);
         instance.customBackgroundSrc = nextCustomBackgroundSrc;
         instance.customBackgroundRevision = nextCustomBackgroundRevision;
         instance.customBackgroundReady = false;
@@ -5593,12 +5655,14 @@ def get_image_editor_component():
               instance.customBackgroundSrc !== nextCustomBackgroundSrc ||
               instance.customBackgroundRevision !== nextCustomBackgroundRevision
             ) return;
+            instance.customPending = false;
             instance.customBackgroundReady = true;
             instance.blurCanvasSignature = null;
             instance.draw();
           };
           replacementImage.onerror = () => {
             if (instance.customBackgroundImage !== replacementImage) return;
+            instance.customPending = false;
             instance.customBackgroundReady = false;
             instance.draw();
           };
@@ -5628,7 +5692,7 @@ def get_image_editor_component():
     }
     """
     return st.components.v2.component(
-        "atomica_visual_image_editor", html=html, css=css, js=js
+        "atomica_visual_image_editor", html=html, css=css.replace("__LOGO__", _preview_logo_css()), js=js
     )
 
 
@@ -9351,55 +9415,57 @@ def main():
                     token = image_editor_token(
                         selected_item["image"], spec, int(selected_item["id"]), selected_digest
                     )
-                    component_key = f"main_visual_image_editor_{int(selected_item['id'])}"
+                    component_key = "main_visual_image_editor"
                     token_state_key = f"_{prefix}_expected_token"
                     st.session_state[token_state_key] = token
                     editor_transform = current_editor_transform(component_key, token, prefix)
                     editor = get_image_editor_component()
-                    editor_result = editor(
-                        data={
-                            "token": token,
-                            "image": editor_image_data_url(selected_digest, selected_item["image"]),
-                            "visible_fit": visible_artwork_fit(selected_digest, selected_item["image"]),
-                            "next_smart_fit": _next_smart_fit(saved_edit),
-                            # O backdrop é caro e desnecessário no modo de cor sólida.
-                            "backdrop_image": (
-                                editor_backdrop_data_url(selected_digest, selected_item["image"], bg)
-                                if background_mode == "blur" else ""
+                    _reserve_editor_space()
+                    with st.container(key="preview_surface"):
+                        editor_result = editor(
+                            data={
+                                "token": token,
+                                "image": editor_image_data_url(selected_digest, selected_item["image"]),
+                                "visible_fit": visible_artwork_fit(selected_digest, selected_item["image"]),
+                                "next_smart_fit": _next_smart_fit(saved_edit),
+                                # O backdrop é caro e desnecessário no modo de cor sólida.
+                                "backdrop_image": (
+                                    editor_backdrop_data_url(selected_digest, selected_item["image"], bg)
+                                    if background_mode == "blur" else ""
+                                ),
+                                "custom_background_image": (
+                                    editor_image_data_url(custom_background_digest, custom_background_bytes)
+                                    if has_custom_background else ""
+                                ),
+                                "custom_background_revision": int(saved_edit.get("custom_background_revision", 0) or 0),
+                                "shape": spec.shape,
+                                "size": spec.size,
+                                "cut": spec.cut,
+                                "fold": spec.fold,
+                                "art": spec.art,
+                                "safe": spec.safe,
+                                "guides": [g.key for g in GUIDES],
+                                "fit_mode": fit_mode,
+                                # Os dois presets restauram a escala-base exata do modo ativo.
+                                # A conversão entre bottons continua sendo calculada pela Segurança.
+                                "initial_zoom": 1.0,
+                                "background_mode": background_mode,
+                                "blur_mm": float(blur_mm),
+                                "bg": bg,
+                                "transform": editor_transform,
+                                "transform_revision": int(editor_transform.get("revision", 0)),
+                            },
+                            default={"transform": editor_transform},
+                            on_smart_fit_change=_toggle_smart_fit(
+                                component_key, prefix, token_state_key, int(selected_item["id"])
                             ),
-                            "custom_background_image": (
-                                editor_image_data_url(custom_background_digest, custom_background_bytes)
-                                if has_custom_background else ""
+                            on_transform_change=make_image_editor_sync_callback(
+                                component_key, prefix, token_state_key,
+                                f"{prefix}_fit_cut_checked", f"{prefix}_fit_art_checked",
+                                int(selected_item["id"]),
                             ),
-                            "custom_background_revision": int(saved_edit.get("custom_background_revision", 0) or 0),
-                            "shape": spec.shape,
-                            "size": spec.size,
-                            "cut": spec.cut,
-                            "fold": spec.fold,
-                            "art": spec.art,
-                            "safe": spec.safe,
-                            "guides": [g.key for g in GUIDES],
-                            "fit_mode": fit_mode,
-                            # Os dois presets restauram a escala-base exata do modo ativo.
-                            # A conversão entre bottons continua sendo calculada pela Segurança.
-                            "initial_zoom": 1.0,
-                            "background_mode": background_mode,
-                            "blur_mm": float(blur_mm),
-                            "bg": bg,
-                            "transform": editor_transform,
-                            "transform_revision": int(editor_transform.get("revision", 0)),
-                        },
-                        default={"transform": editor_transform},
-                        on_smart_fit_change=_toggle_smart_fit(
-                            component_key, prefix, token_state_key, int(selected_item["id"])
-                        ),
-                        on_transform_change=make_image_editor_sync_callback(
-                            component_key, prefix, token_state_key,
-                            f"{prefix}_fit_cut_checked", f"{prefix}_fit_art_checked",
-                            int(selected_item["id"]),
-                        ),
-                        key=component_key,
-                    )
+                            key=component_key,
+                        )
                     apply_image_editor_state(editor_result, token, prefix)
                     zoom = float(st.session_state[f"{prefix}_zoom"])
                     off_x = float(st.session_state[f"{prefix}_offset_x"])
