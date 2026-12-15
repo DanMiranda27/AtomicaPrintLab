@@ -899,6 +899,56 @@ def get_image_dimensions(image_digest: str, data: bytes) -> tuple[int, int]:
     return max(1, round(width * factor)), max(1, round(height * factor))
 
 
+def _white_inside_black_ring(source: Image.Image, cx: float, cy: float, radius: float) -> float | None:
+    """Mede o limite interno de uma linha preta estreita com fundo branco contínuo."""
+    if radius < 16:
+        return None
+    if source.mode not in ("RGB", "RGBA"):
+        source = source.convert("RGBA")
+    pixels = source.load()
+    width, height = source.size
+    step = min(1.0, max(0.5, radius / 1200))
+    max_width = max(3, radius * 0.20)
+    radii = []
+    for i in range(128):
+        angle = math.tau * i / 128
+        dx, dy = math.cos(angle), math.sin(angle)
+
+        def read(distance):
+            x, y = math.floor(cx + distance * dx), math.floor(cy + distance * dy)
+            if 0 <= x < width and 0 <= y < height:
+                pixel = pixels[x, y]
+                if len(pixel) == 3 or pixel[3] > 200:
+                    return pixel[:3]
+            return None
+
+        # Procura preto apenas junto ao perímetro estimado. A faixa interna
+        # precisa voltar ao branco logo em seguida e permanecer branca.
+        distance = radius + max(2, radius * 0.012)
+        black = None
+        while distance >= radius - max_width - max(2, radius * 0.02):
+            rgb = read(distance)
+            if black is None:
+                if rgb and max(rgb) < 85:
+                    black = distance
+                elif distance < radius - max(2, radius * 0.02):
+                    break
+            elif rgb and min(rgb) >= 240:
+                if (black - distance <= max_width
+                        and all(min(read(distance - max(1, radius * gap)) or (0,)) >= 235
+                                for gap in (0.008, 0.022, 0.04))):
+                    radii.append(distance)
+                break
+            distance -= step
+    if len(radii) < 96:
+        return None
+    radii.sort()
+    if radii[-(len(radii)//10)] - radii[len(radii)//10] > max(3, radius * 0.018):
+        return None
+    # Compensa o antialiasing e o arredondamento do recorte na prévia e no PDF.
+    return radii[len(radii)//20] - max(1, radius * 0.009)
+
+
 def _outer_artwork_circle(source: Image.Image) -> dict | None:
     """Busca o contorno circular externo entre margens brancas ou transparentes."""
     import random
@@ -984,7 +1034,9 @@ def _outer_artwork_circle(source: Image.Image) -> dict | None:
                    for x, y in best}
         if len(sectors) < 21 or min(cx, cy, sw-cx, sh-cy) < radius - 2:
             continue
-        diameter = 2 * radius * scale
+        outer = radius * scale
+        inner = _white_inside_black_ring(source, cx * width / sw, cy * height / sh, outer)
+        diameter = 2 * (inner if inner is not None else outer)
         return {"x": 0.5 - cx / sw, "y": cy / sh - 0.5,
                 "circle": max(width, height) / diameter,
                 "cut": min(width, height) / diameter}
@@ -3495,6 +3547,11 @@ def _edge_color(data: bytes, shape: str, diameter: float, mode: str,
     scale = diameter * max(0.01, zoom) / basis
     cx, cy = w / 2 - off_x / scale, h / 2 + off_y / scale
     radius = diameter / (2 * scale)
+    # Também cobre projetos antigos ou enquadramentos manuais ainda sobre a linha.
+    if shape == "circle":
+        inner = _white_inside_black_ring(image, cx, cy, radius)
+        if inner is not None:
+            radius = inner
     counts = {}
     # Procura de fora para dentro. Uma margem transparente não vota.
     for i in range(512):
