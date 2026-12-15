@@ -3236,25 +3236,39 @@ def make_batch_color_picker_callback(component_key: str, color_key: str):
 
 
 def predominant_artwork_color(item: dict) -> str:
-    """Agrupa tons próximos e pondera a contribuição de cada pixel pela opacidade."""
-    data = item["image"]
-    digest = item.get("image_digest") or hashlib.sha256(data).hexdigest()
-    preview = load_image_preview(digest, data, 256)
+    """Escolhe um RGB presente na arte editada, sem interpolar nem misturar tons."""
+    with Image.open(io.BytesIO(item["image"])) as source:
+        rgba = source.convert("RGBA")
+    # Conta a imagem inteira quando há poucas cores, inclusive em logos grandes.
+    # Limita o histograma em fotografias sem criar novas cores na amostragem.
+    colors = rgba.getcolors(65536)
+    if colors is None:
+        bounds = rgba.getchannel("A").getbbox()
+        if not bounds:
+            raise ValueError("A arte é totalmente transparente. A cor de fundo foi mantida.")
+        sample = rgba.crop(bounds)
+        sample.thumbnail((512, 512), Image.Resampling.NEAREST, reducing_gap=None)
+        colors = sample.getcolors(512 * 512)
+
+    weights = {}
     groups = {}
-    for count, (r, g, b, alpha) in preview.getcolors(256 * 256):
+    for count, (r, g, b, alpha) in colors:
         if not alpha:
             continue
-        weight = count * alpha
+        rgb = (r, g, b)
         bucket = (r >> 4, g >> 4, b >> 4)
-        totals = groups.setdefault(bucket, [0, 0, 0, 0])
-        totals[0] += weight
-        totals[1] += weight * r
-        totals[2] += weight * g
-        totals[3] += weight * b
-    if not groups:
+        weight = count * alpha
+        weights[rgb] = weights.get(rgb, 0) + weight
+        groups[bucket] = groups.get(bucket, 0) + weight
+    if not weights:
         raise ValueError("A arte é totalmente transparente. A cor de fundo foi mantida.")
-    weight, *channels = max(groups.values())
-    return "#" + "".join(f"{round(channel / weight):02X}" for channel in channels)
+
+    # Em caso de empate, favorece o tom com mais vizinhos semelhantes.
+    def rank(rgb):
+        r, g, b = rgb
+        return weights[rgb], groups[r >> 4, g >> 4, b >> 4], rgb
+
+    return "#%02X%02X%02X" % max(weights, key=rank)
 
 
 def _apply_predominant_color(item_id: int) -> None:
