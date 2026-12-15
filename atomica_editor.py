@@ -178,66 +178,45 @@ def _batch_deactivate_custom_background(state) -> None:
         ) + 1
 
 
+_BATCH_FILLS = {
+    "batch_apply_blur": "blur",
+    "batch_apply_solid_color": "color",
+    "batch_apply_mirror": "mirror",
+    "batch_apply_gradient": "gradient",
+}
+
+
 def _apply_batch_priority_rules(state, active_key: str) -> None:
-    """Resolve opções incompatíveis conforme a última escolha do usuário.
-
-    Regras:
-    - Preencher até o corte não admite desfoque, cor-base nem fundo personalizado.
-    - Desfoque, cor sólida e fundo personalizado são alternativas entre si.
-    - Qualquer preenchimento/fundo exige que a arte seja recortada pela guia
-      Arte; o editor ativa esse recorte por arte, preservando enquadramentos livres.
-    - Encaixar na área da arte pode coexistir com qualquer um dos três fundos.
-    - Desmarcar os dois presets equivale ao enquadramento livre/manual.
-    """
-    active = bool(state.get(active_key, False))
-
-    if active_key == "batch_apply_framing_cut" and active:
-        state["batch_apply_framing_art"] = False
-        state["batch_apply_blur"] = False
-        state["batch_apply_solid_color"] = False
-        _batch_deactivate_custom_background(state)
+    """A última opção marcada prevalece. A guia Arte admite qualquer fundo."""
+    if not state.get(active_key, False):
         return
-
     if active_key == "batch_apply_framing_art":
-        if active:
-            state["batch_apply_framing_cut"] = False
-        # Desmarcar os dois presets representa enquadramento livre/manual.
-        # Como na edição individual, isso NÃO desativa preenchimentos ativos.
+        state["batch_apply_framing_cut"] = False
         return
-
-    if active_key == "batch_apply_blur" and active:
-        state["batch_apply_solid_color"] = False
+    if active_key == "batch_apply_framing_cut":
+        state["batch_apply_framing_art"] = False
+    elif active_key in _BATCH_FILLS or active_key == "batch_apply_custom_background":
+        state["batch_apply_framing_cut"] = False
+    else:
+        return
+    for key in _BATCH_FILLS:
+        if key != active_key:
+            state[key] = False
+    if active_key != "batch_apply_custom_background":
         _batch_deactivate_custom_background(state)
-        state["batch_apply_framing_cut"] = False
-        # A ausência de preset explícito equivale ao enquadramento livre. Cada
-        # arte selecionada será migrada para a guia Arte preservando seu modo manual.
-        return
-
-    if active_key == "batch_apply_solid_color" and active:
-        state["batch_apply_blur"] = False
-        _batch_deactivate_custom_background(state)
-        state["batch_apply_framing_cut"] = False
-        return
-
-    if active_key == "batch_apply_custom_background" and active:
-        state["batch_apply_blur"] = False
-        state["batch_apply_solid_color"] = False
-        state["batch_apply_framing_cut"] = False
-        return
 
 
 def _normalise_batch_priority_state(state) -> None:
     """Migra combinações antigas para um conjunto coerente de opções."""
-    if bool(state.get("batch_apply_framing_cut", False)):
-        _apply_batch_priority_rules(state, "batch_apply_framing_cut")
-    elif bool(state.get("batch_apply_custom_background", False)):
-        _apply_batch_priority_rules(state, "batch_apply_custom_background")
-    elif bool(state.get("batch_apply_blur", False)):
-        _apply_batch_priority_rules(state, "batch_apply_blur")
-    elif bool(state.get("batch_apply_solid_color", False)):
-        _apply_batch_priority_rules(state, "batch_apply_solid_color")
-    elif bool(state.get("batch_apply_framing_art", False)):
-        _apply_batch_priority_rules(state, "batch_apply_framing_art")
+    for key in ("batch_apply_framing_cut", "batch_apply_custom_background",
+                *_BATCH_FILLS, "batch_apply_framing_art"):
+        if state.get(key, False):
+            _apply_batch_priority_rules(state, key)
+            break
+
+
+def _batch_edge_fill_changed(key: str) -> None:
+    _apply_batch_priority_rules(st.session_state, key)
 
 
 def _batch_framing_cut_changed() -> None:
@@ -1438,23 +1417,29 @@ def _extend_art_edge(image, shape, radius, mode):
         return src[np.clip(np.floor(y + center).astype(int), 0, n-1),
                    np.clip(np.floor(x + center).astype(int), 0, n-1)]
 
-    # Média circular de uma faixa estreita. Repetir as pontas evita
-    # uma emenda no ângulo zero. O canvas usa a mesma janela de 40 graus.
-    count, span = 2048, 114
+    # Medianas locais impedem que detalhes finos virem raios no degradê.
+    count = 2048
     if mode == "gradient":
         angle = np.arange(count) * (math.tau / count)
         u, v = np.cos(angle), np.sin(angle)
         if square:
             norm = np.maximum(abs(u), abs(v))
             u, v = u / norm, v / norm
-        strip = np.zeros((count, 3), dtype=float)
-        for depth in (0, .015, .03, .045):
+        layers = []
+        for depth in (0, .012, .024, .036, .048):
             r = max(0, radius * (1-depth) - .75)
-            strip += sample(u*r, v*r)[:, :3]
-        wrap = np.concatenate((strip[-span:], strip, strip[:span]))
-        sums = np.vstack((np.zeros(3), wrap.cumsum(axis=0)))
-        k = 2*span + 1
-        smooth = (sums[k:] - sums[:-k]) / (4*k)
+            layers.append(sample(u*r, v*r)[:, :3])
+        strip = np.median(layers, axis=0)
+        strip = np.median([np.roll(strip, i, axis=0) for i in range(-16, 17, 4)], axis=0)
+
+        def soften(values, span):
+            wrap = np.concatenate((values[-span:], values, values[:span]))
+            sums = np.vstack((np.zeros(3), wrap.cumsum(axis=0)))
+            k = 2*span + 1
+            return (sums[k:] - sums[:-k]) / k
+
+        near = soften(soften(strip, 10), 10)
+        smooth = soften(soften(near, 80), 80)
 
     # Blocos limitam o uso de memória em impressões de alta resolução.
     axis = np.arange(n) + .5 - center
@@ -1476,7 +1461,8 @@ def _extend_art_edge(image, shape, radius, mode):
             local = sample(x*factor, y*factor)[:, :3]
             index = np.rint(np.arctan2(y, x) * count/math.tau).astype(int) % count
             t = np.minimum(1, (d-radius)/(center-radius))[:, None]
-            colors = np.rint(local + (smooth[index]-local)*t)
+            blend = near[index] + (smooth[index]-near[index])*t
+            colors = np.rint(blend + (local-blend)*(1-t)**16)
         dst[top:top+96, :, :3][ring] = colors
     return Image.fromarray(dst)
 
@@ -2985,7 +2971,7 @@ def apply_batch_artwork_settings(
         return {"updated": 0, "errors": []}
 
     framing_mode = framing_mode if framing_mode in {"cut", "art"} else None
-    fill_mode = fill_mode if fill_mode in {"blur", "color"} else None
+    fill_mode = fill_mode if fill_mode in _BATCH_FILLS.values() else None
 
     try:
         blur_strength = max(0.0, min(18.0, float(blur_strength)))
@@ -3161,14 +3147,14 @@ def apply_batch_artwork_settings(
                     edit["background_mode"] = restored
                     changed_fields.update({"background_mode", "fit_cut_previous_fill_mode"})
 
-            elif fill_mode in {"blur", "color"} or bg_data:
+            elif fill_mode in _BATCH_FILLS.values() or bg_data:
                 # Sem preset explícito, aplica a mesma transição do editor
                 # individual: exige recorte pela guia Arte, mas preserva
                 # zoom e deslocamentos caso o usuário esteja em modo manual.
                 changed_fields.update(_batch_activate_art_area_preserving_transform(item, spec))
 
-            if framing_mode != "cut" and fill_mode in {"blur", "color"}:
-                # Desfoque/Cor substituem o fundo personalizado, mas não alteram
+            if framing_mode != "cut" and fill_mode in _BATCH_FILLS.values():
+                # Os preenchimentos substituem o fundo personalizado, mas não alteram
                 # a transformação manual da imagem principal.
                 if (
                     edit.get("custom_background_active")
@@ -3179,7 +3165,10 @@ def apply_batch_artwork_settings(
                     _clear_custom_background_layer()
                 edit.pop("fit_cut_previous_fill_mode", None)
                 edit.pop("background_image_previous_fill_mode", None)
-                if fill_mode == "blur":
+                if fill_mode in {"mirror", "gradient"}:
+                    edit["background_mode"] = next(label for label, code in _FILL_MODES.items() if code == fill_mode)
+                    changed_fields.add("background_mode")
+                elif fill_mode == "blur":
                     edit["background_mode"] = "Imagem desfocada"
                     edit["blur_base_color"] = blur_base_color
                     edit["blur_strength"] = blur_strength
@@ -3405,7 +3394,7 @@ def _on_pool_apply_selected_fallback(progress_bar=None, settings: dict | None = 
     settings = settings if isinstance(settings, dict) else {}
     has_options = any((
         settings.get("framing_mode") in {"cut", "art"},
-        settings.get("fill_mode") in {"blur", "color"},
+        settings.get("fill_mode") in _BATCH_FILLS.values(),
         settings.get("custom_background_payload") is not None,
     ))
     if spec is None or not selected or not has_options:
@@ -5429,28 +5418,43 @@ def get_image_editor_component():
           const n = layer.width, c = n/2, src = layer.data;
           if (radius < 1 || cut <= radius) return;
           const idx = (x,y) => 4*(Math.floor(c+y)*n + Math.floor(c+x));
-          const count = 2048, span = 114, tau = 2*Math.PI;
-          const smooth = new Float64Array(3*count);
+          const count = 2048, tau = 2*Math.PI;
+          let near, smooth;
           if (mode === 'gradient') {
-            const strip = new Float64Array(3*count);
+            const strip = new Float64Array(3*count), cleaned = strip.slice();
+            const depths = new Float64Array(5), around = new Float64Array(9);
             for (let i=0; i<count; i++) {
               const angle = i*tau/count;
-              let u = Math.cos(angle), v = Math.sin(angle);
+              const u = Math.cos(angle), v = Math.sin(angle);
               const norm = square ? Math.max(Math.abs(u),Math.abs(v)) : 1;
-              for (const depth of [0,.015,.03,.045]) {
-                const r = Math.max(0,radius*(1-depth)-.75)/norm;
-                const p = idx(u*r,v*r);
-                for (let j=0;j<3;j++) strip[i*3+j] += src[p+j];
+              for (let j=0;j<3;j++) {
+                for (let k=0;k<5;k++) {
+                  const r = Math.max(0,radius*(1-k*.012)-.75)/norm;
+                  depths[k] = src[idx(u*r,v*r)+j];
+                }
+                strip[i*3+j] = depths.sort()[2];
               }
             }
-            for (let j=0;j<3;j++) {
-              let sum = 0;
-              for (let i=-span;i<=span;i++) sum += strip[((i+count)%count)*3+j];
-              for (let i=0;i<count;i++) {
-                smooth[i*3+j] = sum/(4*(2*span+1));
-                sum += strip[((i+span+1)%count)*3+j]-strip[((i-span+count)%count)*3+j];
+            for (let i=0;i<count;i++) {
+              for (let j=0;j<3;j++) {
+                for (let k=0;k<9;k++) around[k]=strip[((i+count-16+k*4)%count)*3+j];
+                cleaned[3*i+j] = around.sort()[4];
               }
             }
+            function soften(values, span) {
+              const result = new Float64Array(3*count);
+              for (let j=0;j<3;j++) {
+                let sum = 0;
+                for (let i=-span;i<=span;i++) sum += values[((i+count)%count)*3+j];
+                for (let i=0;i<count;i++) {
+                  result[i*3+j] = sum/(2*span+1);
+                  sum += values[((i+span+1)%count)*3+j]-values[((i-span+count)%count)*3+j];
+                }
+              }
+              return result;
+            }
+            near=soften(soften(cleaned,10),10);
+            smooth=soften(soften(near,80),80);
           }
           const input = src.slice();
           for (let row=0;row<n;row++) {
@@ -5470,7 +5474,11 @@ def get_image_editor_component():
                 const f = (radius-.75)/d, p = idx(x*f,y*f);
                 const k = 3*((Math.round(Math.atan2(y,x)*count/tau)+count)%count);
                 const t = Math.min(1,(d-radius)/(cut-radius));
-                for (let j=0;j<3;j++) src[dest+j] = input[p+j]+(smooth[k+j]-input[p+j])*t;
+                const a=(1-t)*(1-t), b=a*a, h=b*b, keep=h*h;
+                for (let j=0;j<3;j++) {
+                  const blend=near[k+j]+(smooth[k+j]-near[k+j])*t;
+                  src[dest+j]=blend+(input[p+j]-blend)*keep;
+                }
               }
             }
           }
@@ -9079,8 +9087,7 @@ def main():
                 batch_defaults = {
                     "batch_apply_framing_cut": False,
                     "batch_apply_framing_art": False,
-                    "batch_apply_blur": False,
-                    "batch_apply_solid_color": False,
+                    **dict.fromkeys(_BATCH_FILLS, False),
                     "batch_blur_strength": BATCH_BLUR_DEFAULT,
                     "batch_blur_base_color": st.session_state.get("batch_background_color", BATCH_BACKGROUND_DEFAULT),
                     "batch_solid_background_color": st.session_state.get("batch_background_color", BATCH_BACKGROUND_DEFAULT),
@@ -9100,7 +9107,7 @@ def main():
                         render_touch_checkbox(
                             "Preencher até o corte", key="batch_apply_framing_cut",
                             on_change=_batch_framing_cut_changed,
-                            help="A imagem cobre toda a área até a guia Corte e desativa desfoque, cor sólida e fundo personalizado.",
+                            help="A imagem cobre toda a área até a guia Corte e desativa todos os preenchimentos.",
                         )
                         render_touch_checkbox(
                             "Encaixar na área da arte", key="batch_apply_framing_art",
@@ -9110,11 +9117,11 @@ def main():
 
                     with st.container(border=True):
                         st.markdown("**PREENCHIMENTO DAS ÁREAS VAZIAS**")
-                        st.caption("Desfoque e cor sólida são alternativas entre si e substituem o fundo personalizado.")
+                        st.caption("Escolha um preenchimento. Cada arte usa sua própria imagem para o espelhamento ou degradê.")
                         render_touch_checkbox(
                             "Aplicar desfoque", key="batch_apply_blur",
                             on_change=_batch_fill_blur_changed,
-                            help="Ativa o desfoque e desativa cor sólida/fundo personalizado. Cada arte passa a exibir o preenchimento sem perder o enquadramento manual.",
+                            help="Substitui o preenchimento atual pelo desfoque. Cada arte passa a exibir o preenchimento sem perder o enquadramento manual.",
                         )
                         if bool(st.session_state.get("batch_apply_blur", False)):
                             st.slider(
@@ -9135,7 +9142,7 @@ def main():
                         render_touch_checkbox(
                             "Aplicar cor sólida", key="batch_apply_solid_color",
                             on_change=_batch_fill_color_changed,
-                            help="Aplica uma cor uniforme, desativa desfoque/fundo personalizado e ativa a área da arte quando necessário.",
+                            help="Aplica uma cor uniforme, substitui os outros preenchimentos e ativa a área da arte quando necessário.",
                         )
                         if bool(st.session_state.get("batch_apply_solid_color", False)):
                             if not st.checkbox(
@@ -9152,15 +9159,27 @@ def main():
                                     ),
                                     key=batch_solid_picker_key,
                                 )
+                        render_touch_checkbox(
+                            "Aplicar espelhamento", key="batch_apply_mirror",
+                            on_change=_batch_edge_fill_changed,
+                            args=("batch_apply_mirror",),
+                            help="Reflete a faixa interna de cada arte até a guia Corte.",
+                        )
+                        render_touch_checkbox(
+                            "Aplicar degradê inteligente", key="batch_apply_gradient",
+                            on_change=_batch_edge_fill_changed,
+                            args=("batch_apply_gradient",),
+                            help="Prolonga as cores da borda de cada arte e mistura os tons vizinhos até o corte.",
+                        )
 
                 with right_col:
                     with st.container(border=True):
                         st.markdown("**FUNDO PERSONALIZADO**")
-                        st.caption("O fundo personalizado substitui desfoque/cor. Cada arte passa a exibir a borda, preservando o enquadramento manual quando existente.")
+                        st.caption("O fundo personalizado substitui os demais preenchimentos. Cada arte passa a exibir a borda, preservando o enquadramento manual quando existente.")
                         render_touch_checkbox(
                             "Aplicar Fundo Personalizado", key="batch_apply_custom_background",
                             on_change=_batch_custom_background_checkbox_changed,
-                            help="Aplica a imagem como borda e desativa desfoque/cor sólida, preservando os ajustes manuais de cada arte.",
+                            help="Aplica a imagem como borda e desativa os demais preenchimentos, preservando os ajustes manuais de cada arte.",
                         )
                         batch_background_payload = None
                         batch_background_error = None
@@ -9216,11 +9235,8 @@ def main():
                 elif bool(st.session_state.get("batch_apply_framing_art", False)):
                     framing_mode = "art"
 
-                fill_mode = None
-                if bool(st.session_state.get("batch_apply_blur", False)):
-                    fill_mode = "blur"
-                elif bool(st.session_state.get("batch_apply_solid_color", False)):
-                    fill_mode = "color"
+                fill_mode = next((mode for key, mode in _BATCH_FILLS.items()
+                                  if st.session_state.get(key, False)), None)
 
                 custom_background_enabled = bool(st.session_state.get("batch_apply_custom_background", False))
                 has_any_setting = bool(framing_mode or fill_mode or (custom_background_enabled and batch_background_payload))
