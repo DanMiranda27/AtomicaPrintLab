@@ -2671,6 +2671,7 @@ def apply_batch_artwork_settings(
     blur_strength: float = BATCH_BLUR_DEFAULT,
     blur_base_color: str | None = None,
     solid_background_color: str | None = None,
+    use_predominant_color: bool = False,
     background_color: str | None = None,
     custom_background_payload: tuple[bytes, str, str] | None = None,
     progress_callback=None,
@@ -2787,6 +2788,10 @@ def apply_batch_artwork_settings(
 
             changed_fields: set[str] = set()
 
+            item_color = solid_background_color
+            if use_predominant_color and fill_mode == "color" and framing_mode != "cut":
+                item_color = predominant_artwork_color(item)
+
             def _clear_custom_background_layer() -> None:
                 edit["custom_background_active"] = False
                 edit["custom_background_pending"] = False
@@ -2888,7 +2893,7 @@ def apply_batch_artwork_settings(
                     changed_fields.update({"background_mode", "blur_base_color", "blur_strength"})
                 else:
                     edit["background_mode"] = "Cor sólida"
-                    edit["background"] = solid_background_color
+                    edit["background"] = item_color
                     changed_fields.update({"background_mode", "background"})
 
             elif framing_mode != "cut" and bg_data:
@@ -3131,6 +3136,7 @@ def _on_pool_apply_selected_fallback(progress_bar=None, settings: dict | None = 
             blur_strength=settings.get("blur_strength", BATCH_BLUR_DEFAULT),
             blur_base_color=settings.get("blur_base_color", BATCH_BACKGROUND_DEFAULT),
             solid_background_color=settings.get("solid_background_color", BATCH_BACKGROUND_DEFAULT),
+            use_predominant_color=settings.get("use_predominant_color", False),
             background_color=settings.get("background_color"),  # compatibilidade com chamadas legadas
             custom_background_payload=settings.get("custom_background_payload"),
             progress_callback=_update_progress,
@@ -3227,6 +3233,41 @@ def make_batch_color_picker_callback(component_key: str, color_key: str):
             return
         st.session_state[color_key] = color.upper()
     return _save_color
+
+
+def predominant_artwork_color(item: dict) -> str:
+    """Agrupa tons próximos e pondera a contribuição de cada pixel pela opacidade."""
+    data = item["image"]
+    digest = item.get("image_digest") or hashlib.sha256(data).hexdigest()
+    preview = load_image_preview(digest, data, 256)
+    groups = {}
+    for count, (r, g, b, alpha) in preview.getcolors(256 * 256):
+        if not alpha:
+            continue
+        weight = count * alpha
+        bucket = (r >> 4, g >> 4, b >> 4)
+        totals = groups.setdefault(bucket, [0, 0, 0, 0])
+        totals[0] += weight
+        totals[1] += weight * r
+        totals[2] += weight * g
+        totals[3] += weight * b
+    if not groups:
+        raise ValueError("A arte é totalmente transparente. A cor de fundo foi mantida.")
+    weight, *channels = max(groups.values())
+    return "#" + "".join(f"{round(channel / weight):02X}" for channel in channels)
+
+
+def _apply_predominant_color(item_id: int) -> None:
+    item = _find_artwork_item(item_id)
+    if item is None:
+        return
+    try:
+        color = predominant_artwork_color(item)
+    except (ValueError, OSError) as exc:
+        st.warning(str(exc))
+        return
+    st.session_state[f"artwork_{item_id}_background"] = color
+    _persist_artwork_fields(item_id, ("background",))
 
 
 def make_artwork_color_picker_callback(
@@ -8367,15 +8408,20 @@ def main():
                             help="Aplica uma cor uniforme, desativa desfoque/fundo personalizado e ativa a área da arte quando necessário.",
                         )
                         if bool(st.session_state.get("batch_apply_solid_color", False)):
-                            st.markdown("**Selecione a cor:**")
-                            batch_solid_picker_key = "batch_solid_background_color_picker"
-                            get_artwork_integrated_color_picker_component()(
-                                data={"color": str(st.session_state.get("batch_solid_background_color", BATCH_BACKGROUND_DEFAULT))},
-                                on_color_change=make_batch_color_picker_callback(
-                                    batch_solid_picker_key, "batch_solid_background_color"
-                                ),
-                                key=batch_solid_picker_key,
-                            )
+                            if not st.checkbox(
+                                "Usar a cor predominante de cada arte",
+                                key="batch_predominant_color",
+                                help="Calcula uma cor de fundo diferente para cada arte marcada, ignorando pixels transparentes.",
+                            ):
+                                st.markdown("**Selecione a cor:**")
+                                batch_solid_picker_key = "batch_solid_background_color_picker"
+                                get_artwork_integrated_color_picker_component()(
+                                    data={"color": str(st.session_state.get("batch_solid_background_color", BATCH_BACKGROUND_DEFAULT))},
+                                    on_color_change=make_batch_color_picker_callback(
+                                        batch_solid_picker_key, "batch_solid_background_color"
+                                    ),
+                                    key=batch_solid_picker_key,
+                                )
 
                 with right_col:
                     with st.container(border=True):
@@ -8465,6 +8511,7 @@ def main():
                         "blur_strength": float(st.session_state.get("batch_blur_strength", BATCH_BLUR_DEFAULT)),
                         "blur_base_color": str(st.session_state.get("batch_blur_base_color", BATCH_BACKGROUND_DEFAULT)),
                         "solid_background_color": str(st.session_state.get("batch_solid_background_color", BATCH_BACKGROUND_DEFAULT)),
+                        "use_predominant_color": bool(st.session_state.get("batch_predominant_color", False)),
                         "custom_background_payload": batch_background_payload if custom_background_enabled else None,
                     }
                     progress_bar = st.progress(0, text="Preparando aplicação dos ajustes em lote…")
@@ -8758,6 +8805,14 @@ def main():
                         if background_label == "Cor sólida":
                             with st.container(border=True):
                                 st.markdown("**Selecione a cor:**")
+                                st.button(
+                                    "Usar cor predominante",
+                                    key=f"{prefix}_predominant_color",
+                                    on_click=_apply_predominant_color,
+                                    args=(item_id,),
+                                    help="Usa o tom mais frequente da arte atual, ignorando a transparência. Você pode ajustar a cor abaixo.",
+                                    use_container_width=True,
+                                )
                                 color_field = "background"
                                 color_key = f"{prefix}_{color_field}"
                                 bg = str(st.session_state.get(color_key, current_edit.get(color_field, "#FFFFFF")))
