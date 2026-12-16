@@ -3384,7 +3384,7 @@ def _confirm_fallback_batch_delete() -> None:
     targets = st.session_state.pop("_pool_pending_delete_ids", [])
     removed = _remove_artworks_from_pool(targets)
     if removed:
-        st.session_state["_pool_delete_notice"] = f"{removed} arte(s) removida(s) do Pool."
+        st.session_state["_pool_delete_notice"] = "Uma arte removida do Pool." if removed == 1 else f"{removed} artes removidas do Pool."
 
 
 def _cancel_fallback_batch_delete() -> None:
@@ -4236,7 +4236,7 @@ def _on_pool_delete_ids_change() -> None:
     if nonce:
         st.session_state["_artwork_pool_delete_ack"] = nonce
     if removed:
-        st.session_state["_pool_delete_notice"] = f"{removed} arte(s) removida(s) do Pool."
+        st.session_state["_pool_delete_notice"] = "Uma arte removida do Pool." if removed == 1 else f"{removed} artes removidas do Pool."
 
 
 def _on_pool_remove_art_change() -> None:
@@ -6082,6 +6082,20 @@ def get_artwork_pool_component():
           <button type="button" class="pool-batch-danger" id="pool-batch-delete" disabled>EXCLUIR TODAS</button>
         </div>
       </div>
+      <dialog class="pool-confirm" aria-labelledby="pool-confirm-title" aria-describedby="pool-confirm-note">
+        <div class="pool-confirm-brand">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 6h18M9 6V3h6v3M5 6l1 14q0 1 1 1h10q1 0 1-1l1-14M10 10v7M14 10v7"/>
+          </svg>
+          Atômica Print Lab
+        </div>
+        <h2 id="pool-confirm-title"></h2>
+        <p id="pool-confirm-note">Esta ação não pode ser desfeita.</p>
+        <div class="pool-confirm-actions">
+          <button type="button" class="pool-cancel" autofocus>Cancelar</button>
+          <button type="button" class="pool-accept">Excluir</button>
+        </div>
+      </dialog>
       <div class="atomica-pool-root" id="atomica-pool-root"></div>
       <div class="pool-toolbar">
         <div class="pool-fill-copy">
@@ -6096,6 +6110,26 @@ def get_artwork_pool_component():
     """
     css = r"""
     .atomica-pool-shell { width:100%; }
+    dialog.pool-confirm {
+      box-sizing:border-box; width:min(430px,calc(100vw - 32px)); margin:auto;
+      padding:26px; border:1px solid #36516F; border-radius:20px;
+      background:#0E1E33; color:#F5F8FF; box-shadow:0 20px 72px #0009;
+      font:normal 16px/1.45 system-ui,sans-serif; text-align:left;
+    }
+    dialog.pool-confirm::backdrop { background:rgba(3,9,19,.72); backdrop-filter:blur(3px); }
+    .pool-confirm-brand { display:flex; gap:10px; align-items:center; color:#91DDF3;
+      font-size:12px; font-weight:750; letter-spacing:1.4px; text-transform:uppercase; }
+    .pool-confirm-brand svg { color:#FF6385; }
+    .pool-confirm h2 { font:700 22px/1.25 system-ui,sans-serif; color:#F5F8FF; margin:18px 0 8px; padding:0; }
+    .pool-confirm p { color:#BFCEE1; margin:0; font-size:15px; }
+    .pool-confirm-actions { display:flex; justify-content:flex-end; gap:12px; margin-top:26px; flex-wrap:wrap; }
+    .pool-confirm-actions button { font:650 15px system-ui,sans-serif; border-radius:11px;
+      min-height:44px; padding:10px 18px; cursor:pointer; color:#FFF; }
+    .pool-cancel { background:#192F49; border:1px solid #48617D; }
+    .pool-accept { background:#C41550; border:1px solid #F34E80; }
+    .pool-confirm-actions button:hover { filter:brightness(1.15); }
+    .pool-confirm-actions button:focus-visible { outline:2px solid #34D6EF; outline-offset:3px; }
+    @media(max-width:390px) { .pool-confirm-actions button { flex:1 1 100%; } }
     .pool-toolbar {
       display:flex; align-items:center; justify-content:space-between; gap:14px;
       flex-wrap:wrap; margin:13px 0 0; padding:10px 13px;
@@ -6376,19 +6410,42 @@ def get_artwork_pool_component():
         root.__atomicaPoolBatchSelectedCount = selectedSet.size;
         syncCardSelectionState(); publishBatchSelection(); updateBatchControls();
       };
+      const dialog = parentElement.querySelector('.pool-confirm');
+      const cancel = dialog.querySelector('.pool-cancel');
+      const accept = dialog.querySelector('.pool-accept');
+      function deletionRequest() {
+        const selected = root.__atomicaPoolBatchSelectedIds || batchSelectedIds;
+        const ids = selected.size ? order.filter(id => selected.has(id)) : [...order];
+        return {ids, selected: selected.size > 0};
+      }
+      // Não use uma confirmação antiga se o Pool ou a seleção mudar.
+      if (dialog.open && dialog.pending !== JSON.stringify(deletionRequest())) dialog.close();
+      cancel.onclick = () => dialog.close();
+      dialog.onclose = () => { if (!dialog.open) dialog.pending = null; };
       deleteButton.onclick = event => {
         event.preventDefault(); event.stopPropagation();
-        if (deleteButton.dataset.busy === '1') return;
-        const selectedSet = root.__atomicaPoolBatchSelectedIds || batchSelectedIds;
-        const deletingSelection = selectedSet.size > 0;
-        const idsToDelete = deletingSelection
-          ? order.filter(id => selectedSet.has(id))
-          : [...order];
-        if (!idsToDelete.length) return;
-        const confirmation = deletingSelection
-          ? `Excluir ${idsToDelete.length} arte(s) selecionada(s) do Pool?`
-          : `Excluir TODAS as ${idsToDelete.length} artes do Pool? Esta ação não pode ser desfeita.`;
-        if (!window.confirm(confirmation)) return;
+        if (deleteButton.dataset.busy === '1' || dialog.open) return;
+        const request = deletionRequest();
+        const n = request.ids.length;
+        if (!n) return;
+        const all = n === validSet.size;
+        const subject = all
+          ? (n === 1 ? 'a única arte' : 'todas as ' + n + ' artes')
+          : (n === 1 ? 'a arte selecionada' : 'as ' + n + ' artes selecionadas');
+        dialog.querySelector('h2').textContent = 'Excluir ' + subject + ' do Pool?';
+        accept.textContent = n === 1 ? 'Excluir arte' : 'Excluir ' + n + ' artes';
+        dialog.pending = JSON.stringify(request);
+        dialog.showModal();
+        cancel.focus({preventScroll:true});
+      };
+      accept.onclick = event => {
+        event.preventDefault(); event.stopPropagation();
+        if (!dialog.open || deleteButton.dataset.busy === '1') return;
+        const request = deletionRequest();
+        const approved = dialog.pending === JSON.stringify(request);
+        dialog.close();
+        if (!approved || !request.ids.length) return;
+        const {ids: idsToDelete, selected: deletingSelection} = request;
         const nonce = Date.now();
         root.__atomicaPoolDeleteNonce = nonce;
         deleteButton.dataset.busy = '1';
@@ -8889,7 +8946,9 @@ def main():
             )
             pending_delete_ids = st.session_state.get("_pool_pending_delete_ids")
             if pending_delete_ids is not None:
-                st.warning(f"Confirma a exclusão de {len(pending_delete_ids)} arte(s)? Essa ação não pode ser desfeita.")
+                count = len(pending_delete_ids)
+                target = "a arte" if count == 1 else f"as {count} artes"
+                st.warning(f"Excluir {target} do Pool? Esta ação não pode ser desfeita.")
                 confirm_cols = st.columns(2)
                 confirm_cols[0].button(
                     "Confirmar exclusão", key="pool_fallback_confirm_delete",
