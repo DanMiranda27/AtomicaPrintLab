@@ -1104,7 +1104,7 @@ def _smart_preset(item: dict, profile: dict, mode: str) -> dict:
     # O limite externo inclui pixels semitransparentes e a transição para
     # a margem branca. Dê folga ao recorte antes de calcular os deslocamentos.
     # Um contorno já removido recebeu a própria margem interna.
-    if mode == "art" and shape == "circle" and fit.get("trimmed_outline") is False:
+    if mode in {"art", "cut"} and shape == "circle" and fit.get("trimmed_outline") is False:
         zoom = min(20.0, zoom * 1.02)
     scale = float(profile[mode]) * zoom / basis
     result.update(zoom=zoom, offset_x=fit["x"] * w * scale, offset_y=fit["y"] * h * scale)
@@ -1491,8 +1491,9 @@ def render_artwork(
     blur_mm: float = 0.5,
     background_mode: str | None = None,
     background_image: Image.Image | None = None,
+    clip_cut: bool = True,
 ) -> Image.Image:
-    """Gera a arte sem guias; um fundo personalizado pode preencher todo o corte."""
+    """Permite ao PNG aplicar o recorte apenas no canal alfa, sem fundo branco."""
     pixels = max(1, round(spec.cut * ppm))
     center = pixels / 2
     background_mode = background_mode or ("blur" if fit_mode == "art" and blur_fill else "color")
@@ -1571,6 +1572,8 @@ def render_artwork(
     else:
         base = base.convert("RGB")
 
+    if not clip_cut:
+        return base
     cut_mask = _shape_mask(spec.shape, (pixels, pixels), spec.cut * ppm)
     outside = Image.new("RGB", (pixels, pixels), bg)
     outside.paste(base, (0, 0), cut_mask)
@@ -3052,7 +3055,7 @@ def apply_batch_artwork_settings(
         focused_is_selected = current_selected_id is not None and int(current_selected_id) in selected_ids
     except (TypeError, ValueError):
         focused_is_selected = False
-    if focused_is_selected:
+    if focused_is_selected and framing_mode is None:
         try:
             _commit_artwork_editor_state(int(current_selected_id))
         except (TypeError, ValueError, KeyError):
@@ -3224,6 +3227,12 @@ def apply_batch_artwork_settings(
                 if widget_key in st.session_state:
                     st.session_state[widget_key] = edit.get(field)
 
+            if framing_mode and focused_is_selected and item_id == int(current_selected_id):
+                # Recria o canvas apenas quando o lote redefine a arte em foco.
+                # Um evento do canvas antigo não pode restaurar o gesto anterior.
+                ensure_artwork_edit_state(item, spec, sync_session=True)
+                st.session_state.pop(f"_{prefix}_expected_token", None)
+                st.session_state["_batch_editor_epoch"] = int(st.session_state.get("_batch_editor_epoch", 0)) + 1
             updated += 1
             if progress_callback:
                 progress_callback(
@@ -3235,6 +3244,7 @@ def apply_batch_artwork_settings(
 
     if updated:
         st.session_state.pop("focused_art_png_export", None)
+        st.session_state.pop("batch_png_zip_export", None)
         st.session_state.pop("pdf", None)
         st.session_state.pop("_sheet_real_size_preview_cache", None)
         st.session_state.pop("_sheet_preview_cache", None)
@@ -3397,10 +3407,10 @@ def _cancel_fallback_batch_delete() -> None:
     st.session_state.pop("_pool_pending_delete_ids", None)
 
 
-def _on_pool_apply_selected_fallback(progress_bar=None, settings: dict | None = None) -> dict:
+def _on_pool_apply_selected_fallback(progress_bar=None, settings: dict | None = None, spec=None) -> dict:
     """Aplica as opções marcadas a todas as artes selecionadas, inclusive a atual."""
     selected = [int(value) for value in st.session_state.get("artwork_batch_selected_ids", [])]
-    spec = BUTTONS.get(str(st.session_state.get("single_size")))
+    spec = spec or BUTTONS.get(str(st.session_state.get("single_size")))
     settings = settings if isinstance(settings, dict) else {}
     has_options = any((
         settings.get("framing_mode") in {"cut", "art"},
@@ -3511,7 +3521,7 @@ def _finalize_successful_batch_operation(result: dict, operation_label: str) -> 
     if notice:
         st.session_state["_artwork_batch_notice"] = (
             f"{operation_label} concluído em {updated} arte(s). O painel foi recolhido e "
-            f"{len(selected_ids)} seleção(ões) foram desmarcadas no Pool. A arte em foco foi preservada."
+            f"A seleção foi limpa e a mesma arte continua em foco."
         )
     return True
 
@@ -4739,6 +4749,8 @@ def make_image_editor_sync_callback(
 ):
     """Confirma a transformação e persiste-a imediatamente na arte correspondente."""
     def _sync_editor_state():
+        if component_key != _active_editor_key():
+            return
         component_result = st.session_state.get(component_key)
         transform = _component_value(component_result, "transform")
         expected_token = st.session_state.get(token_state_key)
@@ -4753,6 +4765,11 @@ def make_image_editor_sync_callback(
     return _sync_editor_state
 
 
+def _active_editor_key() -> str:
+    epoch = int(st.session_state.get("_batch_editor_epoch", 0))
+    return f"main_visual_image_editor_{epoch}" if epoch else "main_visual_image_editor"
+
+
 def _commit_artwork_editor_state(item_id: int) -> None:
     """Salva a última transformação do componente antes de trocar a miniatura."""
     artwork = next(
@@ -4763,7 +4780,7 @@ def _commit_artwork_editor_state(item_id: int) -> None:
     if artwork is None:
         return
     prefix = ensure_artwork_edit_state(artwork, sync_session=False)
-    component_key = "main_visual_image_editor"
+    component_key = _active_editor_key()
     token_state_key = f"_{prefix}_expected_token"
     result = st.session_state.get(component_key)
     transform = _component_value(result, "transform")
@@ -6895,6 +6912,7 @@ def build_button_art_png(
         background_mode=background_mode,
         blur_mm=blur_mm,
         background_image=background_image,
+        clip_cut=spec.shape != "circle",
     )
     if spec.shape == "circle":
         # PNG individual redondo: preserva a arte e o preenchimento dentro do
@@ -9417,7 +9435,7 @@ def main():
                     }
                     progress_bar = st.progress(0, text="Preparando aplicação dos ajustes em lote…")
                     with st.spinner("Aplicando as opções às artes selecionadas…"):
-                        result = _on_pool_apply_selected_fallback(progress_bar=progress_bar, settings=settings)
+                        result = _on_pool_apply_selected_fallback(progress_bar=progress_bar, settings=settings, spec=spec)
                     if result.get("errors"):
                         st.warning("Algumas artes não puderam receber as configurações. A seleção foi mantida para conferência e nova tentativa.")
                     elif result.get("updated", 0):
@@ -9947,7 +9965,9 @@ def main():
                     token = image_editor_token(
                         selected_item["image"], spec, int(selected_item["id"]), selected_digest
                     )
-                    component_key = "main_visual_image_editor"
+                    component_key = _active_editor_key()
+                    if st.session_state.get("_batch_editor_epoch"):
+                        token = f"{token}:{component_key}"
                     token_state_key = f"_{prefix}_expected_token"
                     st.session_state[token_state_key] = token
                     editor_transform = current_editor_transform(component_key, token, prefix)
