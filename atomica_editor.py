@@ -1026,7 +1026,7 @@ def _outer_artwork_circle(source: Image.Image) -> dict | None:
         return {"x": 0.5 - cx / sw, "y": cy / sh - 0.5,
                 "circle": max(width, height) / diameter,
                 "cut": min(width, height) / diameter,
-                "trimmed_outline": inner is not None}
+                "trimmed_outline": inner is not None, "alpha_circle": mask is opaque}
     return None
 
 
@@ -1101,11 +1101,8 @@ def _smart_preset(item: dict, profile: dict, mode: str) -> dict:
         fit = fit["detected_circle"]
     basis = max(w, h) if mode == "art" else min(w, h)
     zoom = min(20.0, max(0.01, fit[shape if mode == "art" else "cut"]))
-    # O limite externo inclui pixels semitransparentes e a transição para
-    # a margem branca. Dê folga ao recorte antes de calcular os deslocamentos.
-    # Um contorno já removido recebeu a própria margem interna.
-    if mode in {"art", "cut"} and shape == "circle" and fit.get("trimmed_outline") is False:
-        zoom = min(20.0, zoom * 1.02)
+    # O recorte acompanha o círculo real. A cobertura dos pixels de transição
+    # é tratada na composição, sem aumentar o conteúdo.
     scale = float(profile[mode]) * zoom / basis
     result.update(zoom=zoom, offset_x=fit["x"] * w * scale, offset_y=fit["y"] * h * scale)
     return result
@@ -1407,6 +1404,54 @@ _FILL_MODES = {"Cor sólida": "color", "Imagem desfocada": "blur",
                "Espelhamento": "mirror", "Degradê inteligente": "gradient"}
 
 
+def _cover_circle_fringe(layer, radius):
+    """Completa apenas a franja alfa de um círculo alinhado à guia."""
+    import numpy as np
+
+    n = layer.width
+    c = n / 2
+    if radius < 12 or radius > c + 1:
+        return
+    # Confirma a presença de um disco opaco, evitando preencher logos
+    # soltos ou alterar áreas transparentes no interior da ilustração.
+    a = layer.getchannel("A")
+    angle = np.arange(128)*math.tau/128
+    u, v = np.cos(angle), np.sin(angle)
+    def coverage(r):
+        return sum(a.getpixel((int(c+x*r), int(c+y*r))) >= 245
+                   for x, y in zip(u, v))
+    band = max(3., radius*.02)
+    if coverage(radius-band) < 120 or a.getextrema()[0] == 255:
+        return
+    if radius+band < c and coverage(radius+band) > 8:
+        return
+
+    source = np.asarray(layer)
+    result = source.copy()
+    axis = np.arange(n)+.5-c
+    # Procura a cor opaca mais próxima ao longo do raio. O recorte
+    # antisserrilhado do PNG também usa pixels logo além da guia.
+    for row in range(0, n, 96):
+        block = result[row:row+96]
+        d2 = axis[None,:]**2 + axis[row:row+96,None]**2
+        iy, ix = np.where((d2 >= (radius-band)**2) & (d2 <= (radius+2)**2)
+                          & (block[:,:,3] < 255))
+        if not ix.size:
+            continue
+        r = np.sqrt(d2[iy, ix])
+        for step in (1, 2, 3, 4, 6, 8, 12, 16, 24, 32):
+            if not ix.size:
+                break
+            f = np.minimum(r-step, radius-step)/r
+            candidate = source[(c+axis[row+iy]*f).astype(int), (c+axis[ix]*f).astype(int)]
+            use = candidate[:,3] == 255
+            block[iy[use],ix[use]] = candidate[use]
+            iy, ix, r = iy[~use], ix[~use], r[~use]
+            if step >= band+2:
+                break
+    layer.paste(Image.fromarray(result))
+
+
 def _extend_art_edge(image, shape, radius, mode):
     """Prolonga a arte já posicionada. Só escreve na faixa externa."""
     import numpy as np
@@ -1558,6 +1603,8 @@ def render_artwork(
                 ppm,
                 center,
             )
+        if spec.shape == "circle":
+            _cover_circle_fringe(foreground, (spec.art if effective_fit_mode == "art" else spec.cut)*ppm/2)
         extend = background_image is None and background_mode in {"mirror", "gradient"}
         if not extend and (effective_fit_mode == "art" or background_image is not None):
             visible_diameter = spec.art if (effective_fit_mode == "art" or background_image is not None) else spec.cut
@@ -4934,6 +4981,7 @@ def _nearby_previews(items, index):
             assets[backdrop] = (digest, item["image"], bg)
         neighbours.append({
             "step": step, "id": str(item["id"]), "digest": digest,
+            "visible_fit": (item.get("_smart_geometry") or (None, None))[1],
             "custom": custom or "", "backdrop": backdrop, "bg": bg,
             "fit_mode": edit.get("fit_basis_mode", "cut"),
             "background_mode": _FILL_MODES.get(mode, "color"),
@@ -5341,8 +5389,27 @@ def get_image_editor_component():
             context.arc(side/2, side/2, radius, 0, Math.PI*2);
           }
         }
+        function drawFringe(g, view, rect, source, fit) {
+          const cfg=getCfg(), circle=cfg.visible_fit?.detected_circle;
+          if (cfg.shape!=='circle' || !circle?.alpha_circle || circle.trimmed_outline) return;
+          const r=(fit?cfg.art:cfg.cut)*view.ppm/2, c=side/2;
+          const size=(fit?Math.max(rect.w,rect.h):Math.min(rect.w,rect.h));
+          if (Math.abs(size/(fit?circle.circle:circle.cut)-2*r)>1 ||
+              Math.abs(rect.cx-circle.x*rect.w-c)>1 || Math.abs(rect.cy+circle.y*rect.h-c)>1) return;
+          // Só a franja transparente recebe uma camada de apoio.
+          const band=Math.max(3,r*.02), f=1+(band+1)/r;
+          g.save();
+          g.beginPath();
+          g.arc(c,c,r+1,0,2*Math.PI);
+          g.moveTo(c+r-band,c);
+          g.arc(c,c,r-band,0,2*Math.PI,true);
+          g.clip('evenodd');
+          g.drawImage(source,c+(rect.x-c)*f,c+(rect.y-c)*f,rect.w*f,rect.h*f);
+          g.restore();
+        }
         function drawImagePlaced(view, fit, sourceImage=instance.image, transform=instance.state) {
           const rect = getRect(view, fit, transform, sourceImage);
+          drawFringe(ctx,view,rect,sourceImage,fit);
           ctx.drawImage(sourceImage, rect.x, rect.y, rect.w, rect.h);
           return rect;
         }
@@ -5518,6 +5585,7 @@ def get_image_editor_component():
             const g = layer.getContext('2d',{willReadFrequently:true});
             g.fillStyle=cfg.bg || '#FFFFFF';
             g.fillRect(0,0,side,side);
+            drawFringe(g,view,rect,instance.image,activeFitMode()==='art');
             g.drawImage(instance.image,rect.x,rect.y,rect.w,rect.h);
             const pixels=g.getImageData(0,0,side,side);
             extendArtEdge(pixels,cfg.art*view.ppm/2,cfg.cut*view.ppm/2,cfg.shape==='square',cfg.background_mode);
