@@ -1439,13 +1439,10 @@ def _extend_art_edge(image, shape, radius, mode):
             return (sums[k:] - sums[:-k]) / k
 
         near = soften(soften(strip, 10), 10)
-        # Um voto por trecho do perímetro. No quadrado, a amostragem
-        # angular precisa compensar o maior comprimento junto aos cantos.
-        weights = 1 / norm**2 if square else np.ones(count)
-        bins = (strip.astype(int) >> 4) @ np.array([256, 16, 1])
-        votes = np.bincount(bins, weights=weights, minlength=4096)
-        winners = bins == votes.argmax()
-        target = np.average(strip[winners], axis=0, weights=weights[winners])
+        # Suavize só o meio da faixa. O corte retoma o tom local da
+        # origem, já protegido contra traços isolados pelas medianas.
+        middle = soften(soften(near, 36), 36)
+        delta = np.clip(middle-near, -32, 32)
 
     # Blocos limitam o uso de memória em impressões de alta resolução.
     axis = np.arange(n) + .5 - center
@@ -1467,8 +1464,7 @@ def _extend_art_edge(image, shape, radius, mode):
             local = sample(x*factor, y*factor)[:, :3]
             index = np.rint(np.arctan2(y, x) * count/math.tau).astype(int) % count
             t = np.minimum(1, (d-radius)/(center-radius))[:, None]
-            progress = t*t*(3-2*t)
-            blend = near[index] + (target-near[index])*progress
+            blend = near[index] + delta[index]*(4*t*(1-t))
             colors = np.rint(blend + (local-blend)*(1-t)**16)
         dst[top:top+96, :, :3][ring] = colors
     return Image.fromarray(dst)
@@ -5426,7 +5422,7 @@ def get_image_editor_component():
           if (radius < 1 || cut <= radius) return;
           const idx = (x,y) => 4*(Math.floor(c+y)*n + Math.floor(c+x));
           const count = 2048, tau = 2*Math.PI;
-          let near, target;
+          let near, delta;
           if (mode === 'gradient') {
             const strip = new Float64Array(3*count), cleaned = strip.slice();
             const depths = new Float64Array(5), around = new Float64Array(9);
@@ -5461,19 +5457,8 @@ def get_image_editor_component():
               return result;
             }
             near=soften(soften(cleaned,10),10);
-            // Mesmo histograma e ponderação de perímetro da exportação.
-            const votes=new Float64Array(4096), sums=new Float64Array(4096*3);
-            for (let i=0;i<count;i++) {
-              const p=3*i, angle=i*tau/count;
-              const norm=square ? Math.max(Math.abs(Math.cos(angle)),Math.abs(Math.sin(angle))) : 1;
-              const w=1/(norm*norm);
-              const bin=(cleaned[p]>>4)*256+(cleaned[p+1]>>4)*16+(cleaned[p+2]>>4);
-              votes[bin]+=w;
-              for (let j=0;j<3;j++) sums[bin*3+j]+=cleaned[p+j]*w;
-            }
-            let best=0;
-            for (let i=1;i<votes.length;i++) if (votes[i]>votes[best]) best=i;
-            target=[0,1,2].map(j=>sums[best*3+j]/votes[best]);
+            const middle=soften(soften(near,36),36);
+            delta=middle.map((value,i)=>Math.max(-32,Math.min(32,value-near[i])));
           }
           const input = src.slice();
           for (let row=0;row<n;row++) {
@@ -5495,7 +5480,7 @@ def get_image_editor_component():
                 const t = Math.min(1,(d-radius)/(cut-radius));
                 const a=(1-t)*(1-t), b=a*a, h=b*b, keep=h*h;
                 for (let j=0;j<3;j++) {
-                  const blend=near[k+j]+(target[j]-near[k+j])*t*t*(3-2*t);
+                  const blend=near[k+j]+delta[k+j]*(4*t*(1-t));
                   src[dest+j]=blend+(input[p+j]-blend)*keep;
                 }
               }
@@ -9188,7 +9173,7 @@ def main():
                             "Aplicar degradê inteligente", key="batch_apply_gradient",
                             on_change=_batch_edge_fill_changed,
                             args=("batch_apply_gradient",),
-                            help="Em cada arte, as cores locais convergem para a cor predominante da borda até o corte.",
+                            help="Cada trecho da borda mantém seu próprio tom até a guia Corte.",
                         )
 
                 with right_col:
@@ -9622,7 +9607,7 @@ def main():
                         elif background_label == "Espelhamento":
                             st.caption("Reflete a faixa interna da arte até o corte. Ajuste o zoom para que a imagem alcance a guia Arte.")
                         elif background_label == "Degradê inteligente":
-                            st.caption("Começa com as cores locais da guia Arte e termina na cor predominante de toda a borda na guia Corte.")
+                            st.caption("O degradê suaviza a transição e volta ao tom de origem de cada trecho na guia Corte.")
                         elif background_label == "Fundo personalizado":
                             with st.container(border=True):
                                 st.caption("A imagem ocupa a região entre a guia Arte e a guia Corte; a arte principal permanece ajustável e limitada à guia Arte.")
