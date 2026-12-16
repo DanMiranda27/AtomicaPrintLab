@@ -6084,7 +6084,7 @@ def get_artwork_pool_component():
           <span id="pool-batch-status">0 selecionadas</span>
         </div>
         <div class="pool-batch-actions">
-          <button type="button" class="pool-batch-secondary" id="pool-batch-select-all" disabled>Selecionar todas</button>
+          <button type="button" class="pool-batch-secondary" id="pool-batch-select-all" title="Selecionar ou desmarcar todas as artes de todas as páginas" disabled>Selecionar todas</button>
           <button type="button" class="pool-batch-danger" id="pool-batch-delete" disabled>EXCLUIR TODAS</button>
         </div>
       </div>
@@ -6102,6 +6102,14 @@ def get_artwork_pool_component():
           <button type="button" class="pool-accept">Excluir</button>
         </div>
       </dialog>
+      <nav class="pool-pages" hidden aria-label="Páginas do Pool">
+        <span class="pool-range" aria-live="polite"></span>
+        <div>
+          <button type="button" class="pool-prev" aria-label="Página anterior do Pool" title="Página anterior">‹</button>
+          <select aria-label="Página do Pool"></select>
+          <button type="button" class="pool-next" aria-label="Próxima página do Pool" title="Próxima página">›</button>
+        </div>
+      </nav>
       <div class="atomica-pool-root" id="atomica-pool-root"></div>
       <div class="pool-toolbar">
         <div class="pool-fill-copy">
@@ -6116,6 +6124,16 @@ def get_artwork_pool_component():
     """
     css = r"""
     .atomica-pool-shell { width:100%; }
+    .pool-pages:not([hidden]) { display:flex; flex-wrap:wrap; justify-content:space-between;
+      gap:8px; align-items:center; margin:0 0 12px; max-width:980px; color:#BDD0E6; font:500 13px system-ui; }
+    .pool-pages div { display:flex; align-items:center; gap:7px; }
+    .pool-pages button,.pool-pages select { border:1px solid #36516F; background:#102541; color:#F3F8FF;
+      cursor:pointer; border-radius:10px; height:40px; padding:0 10px; font:600 13px system-ui; }
+    .pool-pages button { min-width:42px; font-size:25px; line-height:1; }
+    .pool-pages button:disabled { opacity:.4; cursor:default; }
+    .pool-pages button:enabled:hover,.pool-pages select:hover { border-color:#26C6DA; background:#183756; }
+    .pool-pages :focus-visible { outline:2px solid #26C6DA; outline-offset:2px; }
+    .atomica-pool-root[data-paged="yes"] .pool-order-controls { display:flex; }
     dialog.pool-confirm {
       box-sizing:border-box; width:min(430px,calc(100vw - 32px)); margin:auto;
       padding:26px; border:1px solid #36516F; border-radius:20px;
@@ -6350,8 +6368,61 @@ def get_artwork_pool_component():
       function currentRenderSignature() {
         // A seleção da miniatura em edição não altera as imagens do Pool. Ela é
         // atualizada em place para evitar desmontar/redecodificar todas as thumbs.
-        return JSON.stringify([itemRenderSignature, order, quantities]);
+        return JSON.stringify([itemRenderSignature, order, quantities, root.pageIndex, root.pageSize]);
       }
+      // Paginar apenas as miniaturas. A ordem, as quantidades e a seleção
+      // continuam abrangendo o Pool inteiro, independentemente da folha.
+      const pages = parentElement.querySelector('.pool-pages');
+      const previous = pages.querySelector('.pool-prev'), next = pages.querySelector('.pool-next');
+      const picker = pages.querySelector('select'), range = pages.querySelector('.pool-range');
+      function capacity() {
+        const tracks = getComputedStyle(root).gridTemplateColumns.trim();
+        return 3 * (tracks && tracks !== 'none' ? tracks.split(/\s+/).length : 1);
+      }
+      let pageSize = capacity();
+      function showPage(index) {
+        const total = Math.max(1, Math.ceil(order.length/pageSize));
+        root.pageIndex = Math.max(0,Math.min(index,total-1));
+        root.pageSize = pageSize;
+        root.dataset.paged = total>1 ? 'yes' : 'no';
+        pages.hidden = total<=1;
+        previous.disabled = root.pageIndex===0;
+        next.disabled = root.pageIndex===total-1;
+        if (picker.options.length!==total) {
+          picker.replaceChildren();
+          for(let i=0;i<total;i++) {
+            const opt=document.createElement('option');
+            opt.value=String(i);
+            opt.textContent='Página '+(i+1)+' de '+total;
+            picker.appendChild(opt);
+          }
+        }
+        picker.value=String(root.pageIndex);
+        const start=root.pageIndex*pageSize;
+        range.textContent='Artes '+(start+1)+'–'+Math.min(start+pageSize,order.length)+' de '+order.length;
+      }
+      const oldStart=(root.pageIndex||0)*(root.pageSize||pageSize);
+      const focusChanged=root.lastPoolFocus!==selectedId;
+      root.lastPoolFocus=selectedId;
+      showPage(Math.floor((focusChanged ? Math.max(0,order.indexOf(selectedId)) : oldStart)/pageSize));
+      function goTo(index) {
+        showPage(index);
+        render();
+      }
+      previous.onclick=()=>goTo(root.pageIndex-1);
+      next.onclick=()=>goTo(root.pageIndex+1);
+      picker.onchange=()=>goTo(Number(picker.value));
+      if(root.poolObserver) root.poolObserver.disconnect();
+      root.poolObserver=new ResizeObserver(()=>{
+        const size=capacity();
+        if (!root.isConnected || size===pageSize || !root.clientWidth) return;
+        const start=root.pageIndex*pageSize;
+        const focus=order.indexOf(root.__atomicaPoolSelectedId);
+        const anchor=focus>=start && focus<start+pageSize ? focus : start;
+        pageSize=size;
+        goTo(Math.floor(anchor/pageSize));
+      });
+      root.poolObserver.observe(root);
       const renderSignature = currentRenderSignature();
 
       function publishOrder() { root.__atomicaPoolSetStateValue('order', [...order]); }
@@ -6387,7 +6458,7 @@ def get_artwork_pool_component():
         const selectedSet = root.__atomicaPoolBatchSelectedIds || batchSelectedIds;
         const count = selectedSet.size;
         root.__atomicaPoolBatchSelectedCount = count;
-        batchStatus.textContent = `${count} arte${count === 1 ? '' : 's'} selecionada${count === 1 ? '' : 's'}`;
+        batchStatus.textContent = `${count} de ${validSet.size} selecionadas no Pool inteiro`;
         const allSelected = validSet.size > 0 && count === validSet.size;
         selectAllButton.textContent = allSelected ? 'Desselecionar todas' : 'Selecionar todas';
         selectAllButton.disabled = validSet.size === 0;
@@ -6517,11 +6588,12 @@ def get_artwork_pool_component():
 
       function render() {
         root.replaceChildren();
-        order.forEach(id => {
+        const start=root.pageIndex*pageSize;
+        order.slice(start,start+pageSize).forEach(id => {
           const item = byId.get(id);
           if (!item) return;
           const card = document.createElement('div');
-          card.className = 'pool-card' + (id === selectedId ? ' selected' : '');
+          card.className = 'pool-card' + (id === root.__atomicaPoolSelectedId ? ' selected' : '');
           card.dataset.id = id;
           card.draggable = true;
           card.tabIndex = 0;
@@ -6608,7 +6680,7 @@ def get_artwork_pool_component():
             const from = order.indexOf(id);
             if (from <= 0) return;
             order.splice(from, 1); order.splice(from - 1, 0, id);
-            render(); publishOrder(); root.__atomicaPoolUpdateFillControls();
+            goTo(Math.floor(order.indexOf(id)/pageSize)); publishOrder(); root.__atomicaPoolUpdateFillControls();
           });
           const moveDown = document.createElement('button');
           moveDown.type = 'button'; moveDown.className = 'pool-order-step';
@@ -6620,14 +6692,14 @@ def get_artwork_pool_component():
             const from = order.indexOf(id);
             if (from < 0 || from >= order.length - 1) return;
             order.splice(from, 1); order.splice(from + 1, 0, id);
-            render(); publishOrder(); root.__atomicaPoolUpdateFillControls();
+            goTo(Math.floor(order.indexOf(id)/pageSize)); publishOrder(); root.__atomicaPoolUpdateFillControls();
           });
           orderControls.append(moveUp, moveDown);
           actions.append(grip, orderControls, remove);
 
           card.append(thumb, counter, actions);
           const batchToggle = document.createElement('button');
-          const isBatchSelected = batchSelectedIds.has(id);
+          const isBatchSelected = root.__atomicaPoolBatchSelectedIds.has(id);
           batchToggle.type = 'button';
           batchToggle.className = 'pool-batch-toggle' + (isBatchSelected ? ' checked' : '');
           batchToggle.textContent = isBatchSelected ? '✓' : '□';
@@ -8965,9 +9037,24 @@ def main():
                     "Cancelar", key="pool_fallback_cancel_delete",
                     use_container_width=True, on_click=_cancel_fallback_batch_delete,
                 )
+            # O Pool alternativo usa duas colunas para caber também no celular.
+            cards_per_row = 2
+            page_size = 3 * cards_per_row
+            page_count = max(1, math.ceil(len(fallback_items) / page_size))
+            page_key = "pool_fallback_page"
+            focus = st.session_state.get("artwork_selected_id")
+            if focus in fallback_ids and st.session_state.get("_pool_fallback_focus") != focus:
+                st.session_state[page_key] = fallback_ids.index(focus) // page_size
+            st.session_state["_pool_fallback_focus"] = focus
+            page = max(0, min(int(st.session_state.get(page_key, 0)), page_count - 1))
+            st.session_state[page_key] = page
+            if page_count > 1:
+                page = st.selectbox("Página do Pool", range(page_count), key=page_key,
+                                    format_func=lambda p: f"Página {p+1} de {page_count}")
+                st.caption(f"{len(fallback_batch_ids)} de {len(fallback_ids)} selecionadas no Pool inteiro")
+            first = page * page_size
             with st.container(key="pool_fallback_grid"):
-                cards_per_row = 5
-                for row_start in range(0, len(fallback_items), cards_per_row):
+                for row_start in range(first, min(first + page_size, len(fallback_items)), cards_per_row):
                     row_items = fallback_items[row_start:row_start + cards_per_row]
                     columns = st.columns(cards_per_row)
                     for offset, (column, item) in enumerate(zip(columns, row_items)):
@@ -8979,6 +9066,7 @@ def main():
                                 batch_ids = st.session_state.get("artwork_batch_selected_ids", [])
                                 batch_selected = int(item["id"]) in [int(value) for value in batch_ids]
                                 batch_key = f"pool_batch_select_{int(item['id'])}"
+                                st.session_state[batch_key] = batch_selected
                                 render_touch_checkbox(
                                     "Aplicar ajustes", value=batch_selected, key=batch_key,
                                     on_change=_sync_fallback_batch_selection,
