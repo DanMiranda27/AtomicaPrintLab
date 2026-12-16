@@ -1025,7 +1025,8 @@ def _outer_artwork_circle(source: Image.Image) -> dict | None:
         diameter = 2 * (inner if inner is not None else outer)
         return {"x": 0.5 - cx / sw, "y": cy / sh - 0.5,
                 "circle": max(width, height) / diameter,
-                "cut": min(width, height) / diameter}
+                "cut": min(width, height) / diameter,
+                "trimmed_outline": inner is not None}
     return None
 
 
@@ -1100,6 +1101,11 @@ def _smart_preset(item: dict, profile: dict, mode: str) -> dict:
         fit = fit["detected_circle"]
     basis = max(w, h) if mode == "art" else min(w, h)
     zoom = min(20.0, max(0.01, fit[shape if mode == "art" else "cut"]))
+    # O limite externo inclui pixels semitransparentes e a transição para
+    # a margem branca. Dê folga ao recorte antes de calcular os deslocamentos.
+    # Um contorno já removido recebeu a própria margem interna.
+    if mode == "art" and shape == "circle" and fit.get("trimmed_outline") is False:
+        zoom = min(20.0, zoom * 1.02)
     scale = float(profile[mode]) * zoom / basis
     result.update(zoom=zoom, offset_x=fit["x"] * w * scale, offset_y=fit["y"] * h * scale)
     return result
