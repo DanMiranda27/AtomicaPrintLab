@@ -1418,7 +1418,7 @@ def _extend_art_edge(image, shape, radius, mode):
                    np.clip(np.floor(x + center).astype(int), 0, n-1)]
 
     # Medianas locais impedem que detalhes finos virem raios no degradê.
-    count = 2048
+    count = 512
     if mode == "gradient":
         angle = np.arange(count) * (math.tau / count)
         u, v = np.cos(angle), np.sin(angle)
@@ -1430,19 +1430,22 @@ def _extend_art_edge(image, shape, radius, mode):
             r = max(0, radius * (1-depth) - .75)
             layers.append(sample(u*r, v*r)[:, :3])
         strip = np.median(layers, axis=0)
-        strip = np.median([np.roll(strip, i, axis=0) for i in range(-16, 17, 4)], axis=0)
-
-        def soften(values, span):
-            wrap = np.concatenate((values[-span:], values, values[:span]))
-            sums = np.vstack((np.zeros(3), wrap.cumsum(axis=0)))
-            k = 2*span + 1
-            return (sums[k:] - sums[:-k]) / k
-
-        near = soften(soften(strip, 10), 10)
-        # Suavize só o meio da faixa. O corte retoma o tom local da
-        # origem, já protegido contra traços isolados pelas medianas.
-        middle = soften(soften(near, 36), 36)
-        delta = np.clip(middle-near, -32, 32)
+        # Um eixo que aproxima cores semelhantes em lados opostos produz
+        # um degradê linear coerente. Compare 16 direções sem depender da rotação.
+        indices = np.arange(count)
+        best = float("inf")
+        for k in (0, 8, 4, 12, 1, 2, 3, 5, 6, 7, 9, 10, 11, 13, 14, 15):
+            opposite = strip[(k * (count // 16) - indices) % count]
+            score = np.abs(strip-opposite).mean()
+            if score < best - 1:
+                best, direction = score, k
+        angle = direction * math.pi / 16
+        dx, dy = math.cos(angle), math.sin(angle)
+        span = abs(dx)+abs(dy) if square else 1
+        projection = (u*dx + v*dy)/span
+        # Cinco tons representativos, sem copiar texturas ou linhas da arte.
+        groups = np.clip(np.floor(2.5*(projection+1)), 0, 4)
+        stops = np.array([np.median(strip[groups == i], axis=0) for i in range(5)])
 
     # Blocos limitam o uso de memória em impressões de alta resolução.
     axis = np.arange(n) + .5 - center
@@ -1460,12 +1463,10 @@ def _extend_art_edge(image, shape, radius, mode):
                 x, y = x*factor, y*factor
             colors = sample(x, y)[:, :3]
         else:
-            factor = (radius-.75) / d
-            local = sample(x*factor, y*factor)[:, :3]
-            index = np.rint(np.arctan2(y, x) * count/math.tau).astype(int) % count
-            t = np.minimum(1, (d-radius)/(center-radius))[:, None]
-            blend = near[index] + delta[index]*(4*t*(1-t))
-            colors = np.rint(blend + (local-blend)*(1-t)**16)
+            position = np.clip(2.5*((x*dx+y*dy)/(center*span))+2, 0, 4)
+            index = np.minimum(position.astype(int), 3)
+            t = (position-index)[:, None]
+            colors = np.rint(stops[index]+(stops[index+1]-stops[index])*t)
         dst[top:top+96, :, :3][ring] = colors
     return Image.fromarray(dst)
 
@@ -5421,44 +5422,46 @@ def get_image_editor_component():
           const n = layer.width, c = n/2, src = layer.data;
           if (radius < 1 || cut <= radius) return;
           const idx = (x,y) => 4*(Math.floor(c+y)*n + Math.floor(c+x));
-          const count = 2048, tau = 2*Math.PI;
-          let near, delta;
+          const count = 512, tau = 2*Math.PI;
+          let dx, dy, span, stops;
           if (mode === 'gradient') {
-            const strip = new Float64Array(3*count), cleaned = strip.slice();
-            const depths = new Float64Array(5), around = new Float64Array(9);
-            for (let i=0; i<count; i++) {
-              const angle = i*tau/count;
-              const u = Math.cos(angle), v = Math.sin(angle);
-              const norm = square ? Math.max(Math.abs(u),Math.abs(v)) : 1;
+            const strip = new Float64Array(3*count), depths = new Float64Array(5);
+            const xs=new Float64Array(count), ys=new Float64Array(count);
+            for (let i=0;i<count;i++) {
+              const a=i*tau/count, u=Math.cos(a), v=Math.sin(a);
+              const norm=square ? Math.max(Math.abs(u),Math.abs(v)) : 1;
+              xs[i]=u/norm; ys[i]=v/norm;
               for (let j=0;j<3;j++) {
                 for (let k=0;k<5;k++) {
-                  const r = Math.max(0,radius*(1-k*.012)-.75)/norm;
-                  depths[k] = src[idx(u*r,v*r)+j];
+                  const r=Math.max(0,radius*(1-k*.012)-.75);
+                  depths[k]=src[idx(xs[i]*r,ys[i]*r)+j];
                 }
-                strip[i*3+j] = depths.sort()[2];
+                strip[3*i+j]=depths.sort()[2];
               }
             }
-            for (let i=0;i<count;i++) {
-              for (let j=0;j<3;j++) {
-                for (let k=0;k<9;k++) around[k]=strip[((i+count-16+k*4)%count)*3+j];
-                cleaned[3*i+j] = around.sort()[4];
+            let best=Infinity, direction=0;
+            for (const k of [0,8,4,12,1,2,3,5,6,7,9,10,11,13,14,15]) {
+              let sum=0;
+              for (let i=0;i<count;i++) {
+                const p=(k*(count/16)-i+count)%count;
+                for (let j=0;j<3;j++) sum+=Math.abs(strip[3*i+j]-strip[3*p+j]);
               }
+              const score=sum/(3*count);
+              if(score<best-1) { best=score; direction=k; }
             }
-            function soften(values, span) {
-              const result = new Float64Array(3*count);
-              for (let j=0;j<3;j++) {
-                let sum = 0;
-                for (let i=-span;i<=span;i++) sum += values[((i+count)%count)*3+j];
-                for (let i=0;i<count;i++) {
-                  result[i*3+j] = sum/(2*span+1);
-                  sum += values[((i+span+1)%count)*3+j]-values[((i-span+count)%count)*3+j];
-                }
-              }
-              return result;
+            dx=Math.cos(direction*Math.PI/16); dy=Math.sin(direction*Math.PI/16);
+            span=square ? Math.abs(dx)+Math.abs(dy) : 1;
+            const groups=Array.from({length:5},()=>[[],[],[]]);
+            for(let i=0;i<count;i++) {
+              const q=(xs[i]*dx+ys[i]*dy)/span;
+              const group=groups[Math.max(0,Math.min(4,Math.floor(2.5*(q+1))))];
+              for(let j=0;j<3;j++) group[j].push(strip[i*3+j]);
             }
-            near=soften(soften(cleaned,10),10);
-            const middle=soften(soften(near,36),36);
-            delta=middle.map((value,i)=>Math.max(-32,Math.min(32,value-near[i])));
+            stops=groups.map(group=>group.map(values=>{
+              values.sort((a,b)=>a-b);
+              const m=values.length;
+              return (values[(m-1)>>1]+values[m>>1])/2;
+            }));
           }
           const input = src.slice();
           for (let row=0;row<n;row++) {
@@ -5475,14 +5478,9 @@ def get_image_editor_component():
                                        Math.sign(y)*Math.min(ay,2*radius-ay)) : idx(x*f,y*f);
                 for (let j=0;j<3;j++) src[dest+j] = input[p+j];
               } else {
-                const f = (radius-.75)/d, p = idx(x*f,y*f);
-                const k = 3*((Math.round(Math.atan2(y,x)*count/tau)+count)%count);
-                const t = Math.min(1,(d-radius)/(cut-radius));
-                const a=(1-t)*(1-t), b=a*a, h=b*b, keep=h*h;
-                for (let j=0;j<3;j++) {
-                  const blend=near[k+j]+delta[k+j]*(4*t*(1-t));
-                  src[dest+j]=blend+(input[p+j]-blend)*keep;
-                }
+                const position=Math.max(0,Math.min(4,2.5*((x*dx+y*dy)/(cut*span))+2));
+                const k=Math.min(3,Math.floor(position)), t=position-k;
+                for(let j=0;j<3;j++) src[dest+j]=stops[k][j]+(stops[k+1][j]-stops[k][j])*t;
               }
             }
           }
@@ -9173,7 +9171,7 @@ def main():
                             "Aplicar degradê inteligente", key="batch_apply_gradient",
                             on_change=_batch_edge_fill_changed,
                             args=("batch_apply_gradient",),
-                            help="Cada trecho da borda mantém seu próprio tom até a guia Corte.",
+                            help="Escolhe automaticamente a direção e as cores do degradê linear para cada arte.",
                         )
 
                 with right_col:
@@ -9607,7 +9605,7 @@ def main():
                         elif background_label == "Espelhamento":
                             st.caption("Reflete a faixa interna da arte até o corte. Ajuste o zoom para que a imagem alcance a guia Arte.")
                         elif background_label == "Degradê inteligente":
-                            st.caption("O degradê suaviza a transição e volta ao tom de origem de cada trecho na guia Corte.")
+                            st.caption("O degradê linear usa cinco tons da borda e ajusta a direção conforme a imagem.")
                         elif background_label == "Fundo personalizado":
                             with st.container(border=True):
                                 st.caption("A imagem ocupa a região entre a guia Arte e a guia Corte; a arte principal permanece ajustável e limitada à guia Arte.")
