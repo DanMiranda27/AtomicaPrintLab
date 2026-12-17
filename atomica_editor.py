@@ -5208,6 +5208,60 @@ def _send_nearby_previews(assets, current):
 
 
 @st.cache_resource(show_spinner=False)
+def _drop_surface():
+    """Encaminha arquivos ao seletor do Pool, preservando validação e confirmação."""
+    return st.components.v2.component("atomica_drop_surface", html="<span></span>", js=r"""
+    export default function({data}) {
+      const controller = new AbortController();
+      const opts = {capture:true,signal:controller.signal};
+      const veil = document.createElement('div');
+      veil.style.cssText = 'display:none;position:fixed;inset:0;z-index:2147483646;pointer-events:none;background:#06111fe0;align-items:center;justify-content:center;padding:20px';
+      veil.innerHTML = '<div style="width:min(460px,90vw);padding:42px 16px;border:2px dashed #30d3ee;border-radius:24px;text-align:center;background:#10243b;color:#fff;font:600 22px system-ui"><svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#33d5ee" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="display:block;margin:0 auto 16px"><path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>Solte os arquivos aqui<div style="margin-top:9px;color:#c2d4e6;font:400 14px system-ui">Confira a seleção em Adicionar imagens</div></div>';
+      document.body.appendChild(veil);
+      let timer;
+      function hide() { clearTimeout(timer); veil.style.display='none'; }
+      function uploader() {
+        const matches=document.querySelectorAll('input[type=file]');
+        return [...matches].find(el=>el.accept.toLowerCase().includes('atp') && !el.disabled);
+      }
+      function target(e) {
+        if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
+        const input=uploader();
+        const other=e.target.closest?.('[data-testid="stFileUploader"]');
+        if (!input || (other && !other.contains(input))) {hide();return;}
+        const details=input.closest('details');
+        if (details && !details.open) details.querySelector('summary')?.click();
+        e.preventDefault();
+        return input;
+      }
+      function over(e) {
+        if (!target(e)) return;
+        e.dataTransfer.dropEffect='copy';
+        veil.style.display='flex';clearTimeout(timer);timer=setTimeout(hide,1100);
+      }
+      function drop(e) {
+        hide();
+        const input=target(e);
+        if (!input) return;
+        e.stopPropagation();
+        const files=e.dataTransfer.files;
+        if (!files.length) return;
+        input.files=files;
+        input.dispatchEvent(new Event('change',{bubbles:true}));
+        requestAnimationFrame(()=>input.closest('form,[data-testid="stForm"],[data-testid="stFileUploader"]')?.scrollIntoView({block:'center',behavior:'smooth'}));
+      }
+      window.addEventListener('dragenter',over,opts);
+      window.addEventListener('dragover',over,opts);
+      window.addEventListener('drop',drop,opts);
+      window.addEventListener('dragleave',e=>{if(!e.relatedTarget && (e.clientX<=0||e.clientY<=0||e.clientX>=innerWidth||e.clientY>=innerHeight))hide();},opts);
+      window.addEventListener('dragend',hide,opts);
+      window.addEventListener('blur',hide,opts);
+      return ()=>{controller.abort();hide();veil.remove();};
+    }
+    """)
+
+
+@st.cache_resource(show_spinner=False)
 def get_image_editor_component():
     """Editor visual persistente: mantém DOM e transformação entre reruns do Streamlit."""
     html = '<div class="atomica-editor-root" id="atomica-editor-root"></div>'
@@ -5254,6 +5308,15 @@ def get_image_editor_component():
       min-width:58px; text-align:center; font-size:13px; font-weight:800;
       color:#DDEAF8; font-variant-numeric:tabular-nums;
     }
+    .fine-panel {margin:9px auto 0;border:1px solid #304863;border-radius:12px;background:#0e1d30;overflow:hidden;}
+    .fine-panel summary {padding:11px 13px;cursor:pointer;font-size:14px;font-weight:700;color:#dfedf9;}
+    .fine-panel summary span {float:right;color:#85ddec;font-size:12px;font-weight:500;}
+    .fine-line {display:grid;grid-template-columns:82px minmax(35px,1fr) 74px 23px;align-items:center;gap:8px;padding:4px 12px 8px;font-size:13px;}
+    .fine-line input {width:100%;min-width:0;box-sizing:border-box;accent-color:#1ccae1;cursor:pointer;}
+    .fine-line input[type=number] {background:#071625;border:1px solid #436082;color:#f1f7fd;text-align:right;border-radius:7px;padding:7px 3px;font:inherit;font-variant-numeric:tabular-nums;cursor:text;}
+    .fine-line input:focus-visible {outline:2px solid #36dbef;outline-offset:2px;}
+    .fine-line small {color:#a6bdd2;font-size:12px;}
+    @media(max-width:400px){.fine-line{grid-template-columns:66px minmax(32px,1fr) 65px 20px;gap:5px;padding-inline:8px;font-size:12px;}.fine-panel summary span{font-size:11px}}
     .atomica-editor-hint {
       max-width:660px; margin:0 auto; padding:7px 5px 0;
       text-align:center; color:#AFC0D4; font-size:12px; line-height:1.5;
@@ -5401,7 +5464,18 @@ def get_image_editor_component():
         const status = document.createElement('span');
         status.className = 'atomica-editor-zoom';
         instance.status = status;
+        const adjusters = [];
         function updateStatus() {
+          for (const a of adjusters) {
+            const val=Number((instance.state[a.key]*a.factor).toFixed(2));
+            if (!a.editing) a.number.value=String(val);
+            if (!a.dragging) {
+              const extent=a.key==='zoom'?Math.max(200,Math.ceil(val/50)*50):Math.max(1,Math.ceil(getCfg().cut/2),Math.ceil(Math.abs(val)));
+              a.range.min=a.key==='zoom'?1:-extent;
+              a.range.max=extent;
+              a.range.value=val;
+            }
+          }
           status.textContent = `${Math.round(instance.state.zoom * 100)}%`;
           status.title = `Escala ${instance.state.zoom.toFixed(2)} · X ${instance.state.off_x.toFixed(1)} mm · Y ${instance.state.off_y.toFixed(1)} mm`;
         }
@@ -5499,6 +5573,47 @@ def get_image_editor_component():
             });
           });
         rootElement.appendChild(toolbar);
+        const fine=document.createElement('details');
+        fine.className='fine-panel';
+        fine.innerHTML='<summary>Ajuste fino <span>Zoom · X · Y</span></summary>';
+        for(const [key,name,unit,factor,step] of [
+          ['zoom','Zoom','%',100,0.1],['off_x','Horizontal','mm',1,0.1],['off_y','Vertical','mm',1,0.1]
+        ]) {
+          const row=document.createElement('div');
+          row.className='fine-line';
+          row.innerHTML='<span>'+name+'</span><input type="range"><input type="number"><small>'+unit+'</small>';
+          const [range,number]=row.querySelectorAll('input');
+          const a={key,factor,range,number};
+          adjusters.push(a);
+          range.step=number.step=step;
+          number.min=key==='zoom'?1:-500;
+          number.max=key==='zoom'?2000:500;
+          for(const control of [range,number]) {
+            control.setAttribute('aria-label',name+' em '+unit+(control===range?' · deslizar':' · valor'));
+            control.title=key==='off_y'?'Valores positivos movem para cima':key==='off_x'?'Valores positivos movem para a direita':'Escala da arte em porcentagem';
+          }
+          range.oninput=()=>{
+            if(!instance.imageReady)return;
+            a.dragging=true;
+            instance.state[key]=range.valueAsNumber/factor;
+            redraw();
+          };
+          range.onchange=()=>{a.dragging=false;if(instance.imageReady)finishChange();};
+          number.onfocus=()=>{a.editing=true;};
+          number.onblur=()=>{a.editing=false;updateStatus();};
+          number.onkeydown=e=>{
+            if(e.key==='Enter'){e.preventDefault();number.blur();}
+            if(e.key==='Escape'){number.value=String(Number((instance.state[key]*factor).toFixed(2)));number.blur();}
+          };
+          number.onchange=()=>{
+            if(!instance.imageReady||!Number.isFinite(number.valueAsNumber))return;
+            instance.state[key]=clamp(number.valueAsNumber,Number(number.min),Number(number.max))/factor;
+            finishChange();
+          };
+          fine.appendChild(row);
+        }
+        fine.ontoggle=()=>redraw();
+        rootElement.appendChild(fine);
 
         const hint = document.createElement('div');
         hint.className = 'atomica-editor-hint';
@@ -5872,6 +5987,17 @@ def get_image_editor_component():
           }
           ctx.restore();
           drawGuides(view);
+          if(fine.open) {
+            ctx.save();
+            const mid=side/2, radius=Number(getCfg().cut)*view.ppm/2;
+            ctx.beginPath();ctx.arc(mid,mid,radius,0,Math.PI*2);ctx.clip();
+            ctx.beginPath();ctx.moveTo(0,mid);ctx.lineTo(side,mid);ctx.moveTo(mid,0);ctx.lineTo(mid,side);
+            ctx.setLineDash([9,8]);ctx.lineWidth=4;ctx.strokeStyle='#00111b99';ctx.stroke();
+            ctx.lineWidth=2;ctx.strokeStyle='#ecfbff';ctx.stroke();
+            ctx.setLineDash([]);ctx.beginPath();ctx.arc(mid+instance.state.off_x*view.ppm,mid-instance.state.off_y*view.ppm,8,0,Math.PI*2);
+            ctx.fillStyle='#00cbea';ctx.fill();ctx.strokeStyle='#071625';ctx.stroke();
+            ctx.restore();
+          }
           drawTransformBox(selectedRect);
           if (!instance.customPending && !instance.backdropPending) {
             stage.setAttribute('aria-busy', 'false');
@@ -9007,6 +9133,7 @@ def main():
 
     # ---------------- Pool de artes ----------------
     brand.section_title(None, "ARTES DA IMPRESSÃO", brand.CYAN)
+    _drop_surface()(key="atomica_drop_zone", height=1, data={})
     upload_revision = st.session_state["artwork_upload_revision"]
     with st.expander(
         "＋ Adicionar imagens",
@@ -9034,12 +9161,6 @@ def main():
                 "Adicionar imagens à lista", type="primary", use_container_width=True
             )
 
-        st.info(
-            "Também é possível enviar um arquivo de projeto .atp para retomar o trabalho exatamente de onde parou. "
-            "O aplicativo recupera o Pool, a ordem das artes, as quantidades, os arquivos originais, os fundos e todas as configurações salvas. "
-            ,
-            icon="📁",
-        )
 
         st.caption(
             "No celular ou tablet, o seletor de arquivos pode levar alguns segundos para retornar ao navegador. "
