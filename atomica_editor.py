@@ -8882,9 +8882,11 @@ def _model_view():
         <div class="mock-views"><button aria-pressed="true">Botton Único</button><button aria-pressed="false">Botton Duplo</button></div>
         <canvas width="1440" height="1080" tabindex="0" aria-label="Arraste cada botton para girar. Use Tab e as setas pelo teclado."></canvas>
         <div class="mock-views"><button>45°</button><button>Lateral</button><button>Restaurar posição</button></div>
+        <button class="linkPair" hidden aria-pressed="false">Girar juntos</button>
         <small class="help"></small>
       </div>
       <div class="mock-tools">
+        <div class="tabs"><button aria-pressed="true">Visual</button><button>Logo</button><button>Giro</button></div><div class="panel visualPanel">
         <div class="head">Acabamento <button class="foil" aria-pressed="false">Desativado</button></div>
         <select class="finish" aria-label="Efeito holográfico">
           <option value="0">Furta-cor</option>
@@ -8901,7 +8903,33 @@ def _model_view():
           <input aria-label="Escolher cor de fundo" type="color" value="#ffffff">
         </div>
         <input hidden type="file" accept="image/png,image/jpeg,image/webp" aria-label="Imagem de fundo">
-        <div class="head">Exportar mockup</div>
+        </div>
+        <div class="panel brandPanel" hidden>
+          <div class="head">Logomarca</div>
+          <input class="logoFile" type="file" aria-label="Carregar logomarca" accept="image/png,image/jpeg,image/webp">
+          <small>Use um PNG transparente para manter o recorte.</small>
+          <div class="corners" aria-label="Posição da logomarca">
+            <button aria-pressed="false">↖ Superior esquerdo</button><button aria-pressed="false">↗ Superior direito</button>
+            <button aria-pressed="false">↙ Inferior esquerdo</button><button aria-pressed="true">↘ Inferior direito</button>
+          </div>
+          <label>Tamanho <output></output><input type="range" class="logoSize" min="5" max="40" value="18"></label>
+          <label>Margem <output></output><input type="range" class="margin" min="0" max="15" value="4"></label>
+          <label>Opacidade <output></output><input type="range" class="opacity" min="5" max="100" value="100"></label>
+          <button class="clearLogo" disabled>Remover logomarca</button>
+        </div>
+        <div class="panel motionPanel" hidden>
+          <div class="head">Movimento</div>
+          <select class="motion" aria-label="Movimento"><option value="full">Giro 360°</option><option value="swing">Vai e volta</option></select>
+          <label hidden class="angleRow">Ângulo para cada lado <output></output><input class="angle" type="range" min="1" max="180" value="45"></label>
+          <label>Duração <output></output><input class="seconds" type="range" min="1" max="30" value="6"></label>
+          <button class="play">▶ Prévia do giro</button>
+          <small class="motionNote"></small>
+          <select class="quality" aria-label="Qualidade do vídeo"><option value="1080">Full HD · 1080p</option><option value="720">HD · 720p</option></select>
+          <small class="videoInfo"></small>
+        </div>
+
+        <div class="head">Enquadramento <button class="resetZoom" aria-label="Restaurar zoom">100%</button></div>
+        <label class="zoomRow">Zoom <output></output><input type="range" class="viewZoom" min="40" max="200" value="100"></label>
         <select class="ratio" aria-label="Proporção">
           <option value="4:3">4:3 · Paisagem</option><option value="1:1">1:1 · Quadrado</option>
           <option value="4:5">4:5 · Retrato</option><option value="9:16">9:16 · Stories</option>
@@ -8909,11 +8937,19 @@ def _model_view():
         </select>
         <select class="resolution" aria-label="Resolução"><option value="1">Alta resolução</option><option value="0">Redes sociais</option></select>
         <button class="save" disabled>Baixar PNG</button>
+        <button class="video" hidden>Baixar vídeo</button><button class="cancel" hidden>Cancelar</button>
         <small role="status"></small>
       </div>
     </div>""",
     css="""
     .model {background:#0d1827;color:#f5f8fc;border-radius:18px;font:500 13px system-ui;display:flex;flex-wrap:wrap;align-items:center;gap:14px;padding:14px;color-scheme:dark}
+    .model [hidden]{display:none!important}
+    .model .panel{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+    .model .tabs,.model .corners{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
+    .model .corners{grid-template-columns:1fr 1fr}
+    .model .corners button,.model .tabs button{padding:7px 3px;font-size:12px}
+    .model .video{background:#c51268;padding:11px 4px}
+    .linkPair{margin-top:7px}
     .model * {box-sizing:border-box}
     .mock-stage {flex:3 1 360px;text-align:center;min-width:0}
     .mock-tools {flex:1 1 218px;min-width:0;display:grid;grid-template-columns:100%;gap:8px;padding:14px;border-radius:14px;background:#152538}
@@ -9214,6 +9250,213 @@ def _model_view():
       let frame=0,drag=null,ready=false,pair=false,holo=false,selected=0,photoBg=null;
       const poses=[[0,0],[Math.PI+.018,-.095]];
       let positions=[];
+      // Cada amostra recebe um instante explícito, mesmo se a renderização
+      // demorar mais que a duração do vídeo.
+      const bytes=(...v)=>new Uint8Array(v),str=s=>new TextEncoder().encode(s);
+      const u16=n=>bytes(n>>8,n),u32=n=>bytes(n>>>24,n>>>16,n>>>8,n);
+      function join(...parts){
+        const result=new Uint8Array(parts.reduce((sum,p)=>sum+p.byteLength,0));
+        let pos=0;
+        for(const p of parts){result.set(p,pos);pos+=p.byteLength}
+        return result;
+      }
+      function mp4(samples,config,w,h,fps){
+        const box=(type,...parts)=>join(u32(8+parts.reduce((a,p)=>a+p.byteLength,0)),str(type),...parts);
+        const zeros=n=>new Uint8Array(n),n=samples.length;
+        const full=(name,...p)=>box(name,zeros(4),...p);
+        const identity=join(u32(65536),zeros(12),u32(65536),zeros(12),u32(1<<30));
+        const ftyp=box('ftyp',str('isom'),u32(512),str('isomiso2avc1mp41'));
+        const timing=join(zeros(8),u32(fps),u32(n));
+        const mvhd=full('mvhd',timing,u32(65536),u16(256),zeros(10),identity,zeros(24),u32(2));
+        const tkhd=box('tkhd',u32(7),zeros(8),u32(1),zeros(4),u32(n),zeros(16),identity,u32(w*65536),u32(h*65536));
+        const mdhd=full('mdhd',timing,u16(0x55c4),zeros(2));
+        const hdlr=full('hdlr',zeros(4),str('vide'),zeros(12),str('Atomica'),bytes(0));
+        const dinf=box('dinf',full('dref',u32(1),box('url ',u32(1))));
+        const avc=box('avc1',zeros(6),u16(1),zeros(16),u16(w),u16(h),u32(72<<16),u32(72<<16),
+          zeros(4),u16(1),zeros(32),u16(24),u16(65535),box('avcC',config));
+        const keys=samples.flatMap((s,i)=>s.key?[u32(i+1)]:[]);
+        const stbl=box('stbl',full('stsd',u32(1),avc),full('stts',u32(1),u32(n),u32(1)),
+          full('stss',u32(keys.length),...keys),full('stsc',u32(1),u32(1),u32(n),u32(1)),
+          full('stsz',u32(0),u32(n),...samples.map(s=>u32(s.data.length))),
+          full('stco',u32(1),u32(ftyp.length+8)));
+        const minf=box('minf',box('vmhd',u32(1),zeros(8)),dinf,stbl);
+        const moov=box('moov',mvhd,box('trak',tkhd,box('mdia',mdhd,hdlr,minf)));
+        const size=samples.reduce((a,s)=>a+s.data.length,8);
+        return new Blob([ftyp,u32(size),str('mdat'),...samples.map(s=>s.data),moov],{type:'video/mp4'});
+      }
+      function webm(samples,w,h,fps){
+        const tag=(id,...parts)=>{
+          const length=parts.reduce((a,p)=>a+p.byteLength,0);
+          return join(bytes(...id),u32(0x10000000+length),...parts);
+        };
+        const head=tag([26,69,223,163],tag([66,134],bytes(1)),tag([66,247],bytes(1)),
+          tag([66,242],bytes(4)),tag([66,243],bytes(8)),tag([66,130],str('webm')),
+          tag([66,135],bytes(2)),tag([66,133],bytes(2)));
+        const duration=new Uint8Array(8);
+        new DataView(duration.buffer).setFloat64(0,1000*samples.length/fps);
+        const info=tag([21,73,169,102],tag([42,215,177],u32(1000000)),tag([68,137],duration),
+          tag([77,128],str('Atomica')),tag([87,65],str('Atomica')));
+        const track=tag([22,84,174,107],tag([174],tag([215],bytes(1)),tag([115,197],bytes(1)),
+          tag([131],bytes(1)),tag([134],str('V_VP8')),tag([35,227,131],u32(Math.round(1e9/fps))),
+          tag([224],tag([176],u16(w)),tag([186],u16(h)))));
+        const clusters=[];
+        let start=0,blocks=[];
+        function emit(){clusters.push(tag([31,67,182,117],tag([231],u16(start)),...blocks));blocks=[]}
+        samples.forEach((s,i)=>{
+          const time=Math.round(i*1000/fps);
+          if(s.key&&i){emit();start=time}
+          blocks.push(tag([163],bytes(129),u16(time-start),bytes(s.key?128:0),s.data));
+        });
+        emit();
+        return new Blob([head,bytes(24,83,128,103,1,255,255,255,255,255,255,255),info,track,...clusters],{type:'video/webm'});
+      }
+
+      const viewZoom=$('.viewZoom');
+      viewZoom.oninput=queue;
+      $('.resetZoom').onclick=()=>{viewZoom.value=100;draw()};
+      const logoInput=$('.logoFile'),logoSize=$('.logoSize'),margin=$('.margin'),opacity=$('.opacity');
+      const linkPair=$('.linkPair'),motion=$('.motion'),angle=$('.angle'),seconds=$('.seconds');
+      const play=$('.play'),video=$('.video'),quality=$('.quality'),cancel=$('.cancel');
+      let logo=null,corner=3,linked=false,moving=false,spin=0,started=0,anim=0,recording=false,aborted=false,disposed=false;
+      const tabs=root.querySelectorAll('.tabs button');
+      tabs.forEach((tab,i)=>tab.onclick=()=>{
+        if(recording)return;
+        stopMotion();
+        tabs.forEach((b,k)=>b.setAttribute('aria-pressed',String(i===k)));
+        root.querySelectorAll('.panel').forEach((p,k)=>p.hidden=i!==k);
+        const movie=i===2;
+        save.hidden=resolution.hidden=movie;video.hidden=!movie;
+        status.textContent='';draw();
+      });
+      logoInput.onchange=()=>{
+        const f=logoInput.files[0];if(!f)return;
+        const url=URL.createObjectURL(f),im=new Image();
+        logo=null;status.textContent='';draw();
+        im.onload=()=>{
+          URL.revokeObjectURL(url);
+          if(!disposed&&logoInput.files[0]===f){logo=im;draw()}
+        };
+        im.onerror=()=>{URL.revokeObjectURL(url);logoInput.value='';status.textContent='Não foi possível abrir a logomarca.';draw()};
+        im.src=url;
+      };
+      $('.clearLogo').onclick=()=>{logo=null;logoInput.value='';draw()};
+      root.querySelectorAll('.corners button').forEach((b,i)=>b.onclick=()=>{corner=i;draw()});
+      for(const el of [logoSize,margin,opacity])el.oninput=queue;
+      function watermark(target,w,h){
+        if(!logo)return;
+        const edge=Math.min(w,h),gap=edge*margin.value/100;
+        const scale=logoSize.value*edge/100/Math.max(logo.width,logo.height);
+        const a=scale*logo.width,b=scale*logo.height;
+        target.save();
+        target.globalAlpha=opacity.value/100;
+        target.drawImage(logo,(corner&1)?w-a-gap:gap,corner>=2?h-b-gap:gap,a,b);
+        target.restore();
+      }
+      function turn(t){
+        return motion.value==='full'?t*2*Math.PI:Math.sin(t*2*Math.PI)*angle.value*Math.PI/180;
+      }
+      function tick(now){
+        if(!moving||disposed)return;
+        spin=turn(((now-started)/(1000*seconds.value))%1);
+        scene(ctx,positions);
+        anim=requestAnimationFrame(tick);
+      }
+      function stopMotion(){
+        moving=false;cancelAnimationFrame(anim);spin=0;play.textContent='▶ Prévia do giro';
+      }
+      play.onclick=()=>{
+        if(moving){stopMotion();draw();return}
+        moving=true;started=performance.now();play.textContent='■ Parar prévia';anim=requestAnimationFrame(tick);
+      };
+      linkPair.onclick=()=>{linked=!linked;draw()};
+      for(const el of [motion,seconds,angle,quality])el.oninput=()=>{started=performance.now();draw()};
+      function dimensions(){
+        const [a,b]=ratio.value.split(':').map(Number);
+        const short=Number(quality.value);
+        return [a,b].map(v=>2*Math.round(short*v/Math.min(a,b)/2));
+      }
+      function motionUI(){
+        linkPair.hidden=!pair;linkPair.setAttribute('aria-pressed',String(linked));
+        linkPair.textContent=linked?'✓ Girar juntos':'Girar juntos';
+        root.querySelectorAll('.corners button').forEach((b,i)=>b.setAttribute('aria-pressed',String(i===corner)));
+        $('.clearLogo').disabled=!logo;
+        for(const el of [logoSize,margin,opacity,angle,seconds,viewZoom]){
+          el.previousElementSibling.textContent=el.value+(el===angle?'°':el===seconds?' s':'%');
+        }
+        $('.angleRow').hidden=motion.value==='full';
+        $('.motionNote').textContent=(pair?(linked?'As duas peças giram juntas. ':selected?'Gira a peça de trás. ':'Gira a peça da frente. '):'')+
+          (motion.value==='full'?'Uma volta completa por vídeo.':'Oscila a partir da posição atual e retorna ao início.');
+        $('.videoInfo').textContent=dimensions().join(' × ')+' px · 24 fps · até 30 s'+(bg.value==='alpha'?' · O vídeo usa fundo branco.':'');
+        video.disabled=play.disabled=save.disabled=save.disabled||(logoInput.files.length>0&&!logo);
+      }
+      async function supportedCodec(width,height,fps){
+        if(!window.VideoEncoder||!window.VideoFrame)throw Error('codec');
+        for(const codec of ['avc1.420028','vp8']){
+          const config={codec,width,height,bitrate:width*height>1100000?10500000:6500000,framerate:fps,latencyMode:'realtime'};
+          if(codec!=='vp8')config.avc={format:'avc'};
+          try{if((await VideoEncoder.isConfigSupported(config)).supported)return config}catch{}
+        }
+        throw Error('codec');
+      }
+      cancel.onclick=()=>{aborted=true;status.textContent='Cancelando…'};
+      video.onclick=async()=>{
+        if(busy||!ready)return;
+        stopMotion();draw();busy=recording=true;aborted=false;
+        const [w,h]=dimensions(),fps=24,count=fps*Math.min(30,Math.max(1,Math.round(+seconds.value)));
+        const normal=canvas.width,samples=[];
+        let encoder,description,failure;
+        root.querySelectorAll('.mock-stage,.panel,.tabs,.ratio,.video,.zoomRow,.resetZoom').forEach(el=>el.inert=true);
+        video.disabled=true;cancel.hidden=false;status.textContent='Preparando vídeo…';
+        try{
+          const config=await supportedCodec(w,h,fps),avc=config.codec!=='vp8';
+          const out=layer(w,h),target=out.getContext('2d',{alpha:false}),places=layout(w,h);
+          const side=Math.min(2560,gl.getParameter(gl.MAX_RENDERBUFFER_SIZE),Math.ceil(2*places[0][2]/.68));
+          canvas.width=canvas.height=side;gl.viewport(0,0,side,side);
+          encoder=new VideoEncoder({output:(chunk,metadata)=>{
+            if(metadata?.decoderConfig?.description)description=new Uint8Array(metadata.decoderConfig.description);
+            const data=new Uint8Array(chunk.byteLength);chunk.copyTo(data);
+            samples.push({data,key:chunk.type==='key',time:chunk.timestamp});
+          },error:e=>failure=e});
+          encoder.configure(config);
+          const fmt=avc?'MP4':'WebM';
+          const pause=()=>new Promise(resolve=>setTimeout(resolve,4));
+          for(let i=0;i<count;i++){
+            if(aborted||disposed)return;
+            if(failure||gl.isContextLost())throw Error('render');
+            spin=turn(i/count);
+            scene(target,places);
+            const ts=j=>Math.round(j*1000000/fps);
+            const v=new VideoFrame(out,{timestamp:ts(i),duration:ts(i+1)-ts(i)});
+            try{encoder.encode(v,{keyFrame:i%(fps*2)===0})}finally{v.close()}
+            if(i%3===0){
+              ctx.drawImage(out,0,0,screen.width,screen.height);
+              status.textContent='Gerando '+fmt+' · '+Math.floor(100*i/count)+'%';
+              await pause();
+            }
+            while(encoder.encodeQueueSize>4&&!failure&&!aborted&&!disposed)await pause();
+          }
+          await encoder.flush();
+          if(aborted||disposed)return;
+          if(failure||samples.length!==count||!samples[0].key||(avc&&!description)||samples.some((s,i)=>i&&s.time<=samples[i-1].time))throw Error('frames');
+          const blob=avc?mp4(samples,description,w,h,fps):webm(samples,w,h,fps);
+          const url=URL.createObjectURL(blob),link=document.createElement('a');
+          link.href=url;link.download='Atomica-Giro-'+w+'x'+h+'-'+seconds.value+'s.'+fmt.toLowerCase();
+          document.body.appendChild(link);link.click();link.remove();
+          setTimeout(()=>URL.revokeObjectURL(url),60000);
+          status.textContent=fmt+' pronto · '+seconds.value+' s';
+        }catch(e){
+          status.textContent=e.message==='codec'?'Vídeo indisponível neste navegador. Use o app desktop ou o Edge atualizado.':'Não foi possível gerar o vídeo. Tente a qualidade HD.';
+        }finally{
+          if(encoder&&encoder.state!=='closed')encoder.close();
+          if(!disposed){
+            if(aborted)status.textContent='Exportação cancelada.';
+            cancel.hidden=true;spin=0;busy=recording=false;
+            root.querySelectorAll('.mock-stage,.panel,.tabs,.ratio,.video,.zoomRow,.resetZoom').forEach(el=>el.inert=false);
+            canvas.width=canvas.height=normal;gl.viewport(0,0,normal,normal);draw();
+          }
+        }
+      };
+
       function sizes(){
         const [a,b]=ratio.value.split(':').map(Number);
         const unit=Number(resolution.value)?Math.round(3200/Math.max(a,b)):
@@ -9223,14 +9466,14 @@ def _model_view():
       function layout(w,h){
         const portrait=h>w*1.1;
         const dx=portrait?.36:.69,dy=portrait?.69:.34;
-        const r=Math.min(w/(2.35+(pair?2*dx:0)),h/(2.46+(pair?2*dy:0)))*(data.square?.88:1);
+        const r=Math.min(w/(2.35+(pair?2*dx:0)),h/(2.46+(pair?2*dy:0)))*(data.square?.88:1)*Number(viewZoom.value)/100;
         const cx=w/2,cy=h/2-.055*r;
         return pair?[[cx-r*dx,cy+r*dy,r],[cx+r*dx,cy-r*dy,r]]:[[cx,cy,r]];
       }
       function paint(target,index,place){
         const [cx,cy,r]=place;
         gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-        gl.uniform2f(tilt,...poses[index]);
+        const [yaw,pitch]=poses[index]; gl.uniform2f(tilt,yaw+((linked||index===selected)?spin:0),pitch);
         gl.uniform1f(finishId,Number(finish.value));
         gl.uniform1f(texel,1/(canvas.width*.68));
         gl.uniform1f(film,holo?strength.value/65:0);
@@ -9250,6 +9493,7 @@ def _model_view():
       function scene(target,places){
         const {width:w,height:h}=target.canvas;
         target.clearRect(0,0,w,h);
+        if(recording){target.fillStyle='#fff';target.fillRect(0,0,w,h)}
         if(bg.value==='color'){
           target.fillStyle=color.value;target.fillRect(0,0,w,h);
         }else if(bg.value!=='alpha'){
@@ -9260,8 +9504,10 @@ def _model_view():
         }
         if(pair)paint(target,1,places[1]);
         paint(target,0,places[0]);
+        watermark(target,w,h);
       }
       function draw(){
+        if(recording||disposed)return;
         const [w,h]=sizes(),scale=1440/Math.max(w,h);
         if(screen.width!==Math.round(w*scale)||screen.height!==Math.round(h*scale)){
           screen.width=Math.round(w*scale);screen.height=Math.round(h*scale);
@@ -9275,19 +9521,21 @@ def _model_view():
         strength.disabled=hue.disabled=!holo;
         file.hidden=bg.value!=='photo';
         for(const s of [strength,hue,shine,texture])s.previousElementSibling.textContent=s.value+'%';
-        $('.help').textContent=pair?'Arraste cada peça para girar. Ângulos aplicados '+(selected?'à peça de trás.':'à peça da frente.'):'Arraste para girar ou use as setas.';
+        $('.help').textContent=pair&&linked?'Arraste qualquer peça para girar as duas.':pair?'Arraste cada peça para girar. Ângulos aplicados '+(selected?'à peça de trás.':'à peça da frente.'):'Arraste para girar ou use as setas.';
         if(!busy){
           save.disabled=!ready||(bg.value==='photo'&&!photoBg);
           save.textContent='Baixar PNG · '+w+' × '+h;
+          motionUI();
         }
       }
       let busy=false;
       function queue(){if(!frame)frame=requestAnimationFrame(()=>{frame=0;draw()})}
       function preset(i){
+        stopMotion();
         if(i===0||i===1||i===4){
           if(i!==4)pair=i===1;
           selected=0;poses[0]=[0,0];poses[1]=[Math.PI+.018,-.095];
-        }else poses[selected]=[selected?Math.PI:0,0].map((v,j)=>v+(i===2?[-.31,-.744]:[0,-1.444])[j]);
+        }else rotate(selected,(selected?Math.PI:0)+(i===2?-.31:0),i===2?-.744:-1.444);
         draw();
       }
       buttons.forEach((b,i)=>b.onclick=()=>preset(i));
@@ -9375,9 +9623,14 @@ def _model_view():
       img.onerror=()=>status.textContent='Não foi possível abrir a textura da arte.';
       img.src=data.image;
       function rotate(i,x,y){
-        poses[i]=[x,Math.max(-1.55,Math.min(1.55,y))];queue();
+        if(pair&&linked){
+          const dx=x-poses[i][0],dy=Math.max(-1.55-Math.min(poses[0][1],poses[1][1]),Math.min(1.55-Math.max(poses[0][1],poses[1][1]),y-poses[i][1]));
+          for(const p of poses){p[0]+=dx;p[1]+=dy}
+        }else poses[i]=[x,Math.max(-1.55,Math.min(1.55,y))];
+        queue();
       }
       screen.onpointerdown=e=>{
+        if(recording)return;stopMotion();
         const box=screen.getBoundingClientRect(),px=(e.clientX-box.left)*screen.width/box.width,py=(e.clientY-box.top)*screen.height/box.height;
         const dist=([a,b])=>Math.hypot(px-a,py-b);
         selected=pair&&dist(positions[1])<dist(positions[0])?1:0;
@@ -9390,6 +9643,8 @@ def _model_view():
       };
       screen.onlostpointercapture=()=>drag=null;
       screen.onkeydown=e=>{
+        if(recording)return;
+        if(e.key.startsWith('Arrow')||e.key===' ')stopMotion();
         if(pair&&e.key===' '){e.preventDefault();selected=1-selected;queue()}
         if(e.key.startsWith('Arrow')){
           e.preventDefault();
@@ -9398,7 +9653,7 @@ def _model_view():
         }
       };
       draw();
-      return ()=>{photo.onload=null;cancelAnimationFrame(frame);img.onload=null;gl.deleteTexture(tex);gl.deleteBuffer(vb);gl.deleteBuffer(ib);gl.deleteProgram(program)};
+      return ()=>{disposed=aborted=true;stopMotion();photo.onload=null;cancelAnimationFrame(frame);img.onload=null;gl.deleteTexture(tex);gl.deleteBuffer(vb);gl.deleteBuffer(ib);gl.deleteProgram(program)};
     }""")
 
 
