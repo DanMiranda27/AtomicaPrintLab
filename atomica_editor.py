@@ -8948,22 +8948,33 @@ def _model_view():
             vec3 tint=.5+.5*cos(phase+vec3(0.,2.094,4.189));
             float foil=film*(.18+.24*pow(.5+.5*sin(phase*.92+1.),2.));
             color=rgb*(1.+foil*(tint-.52)*.70)+foil*tint*.20;
-            color*=.65+.21*light+.23*f;
+            color*=mat.y*(.65+.21*light+.23*f);
             float rim=1.-smoothstep(-.045,.003,local.z);
             color=mix(color,vec3(1.,.972,.95),(.065+.84*rim)*shine+.12*pow(1.-f,3.)+.025);
           }else if(mat.x<2.5){
             float ao=mat.y;
+            vec2 pos=mat2(.997,.078,-.078,.997)*vec2(-local.x-.016,local.y-.12);
+            if(mat.x>2.32){
+              vec2 notch=abs(pos-vec2(.425,.047))-vec2(.144,.044);
+              float gap=length(max(notch,0.))+min(max(notch.x,notch.y),0.)-.006;
+              if(gap<0.)discard;
+              ao*=.81+.19*smoothstep(0.,.014,gap);
+            }else if(mat.x>2.15){
+              if(pos.y>-.032&&pos.y<.057&&((pos.x>-.116&&pos.x<.234)||(pos.x>.257&&pos.x<.53)))discard;
+              ao*=1.-.28*exp(-length(max(abs(pos-vec2(-.46,.014))-vec2(.13,.088),vec2(0.)))*22.);
+              ao*=1.-.18*exp(-abs(pos.y-.05)*47.);
+            }else if(mat.x>2.05&&abs(pos.y)<.068)ao*=.54+.42*smoothstep(-.012,.044,pos.y);
             if(mat.x<1.5){
-              vec2 p=vec2(-local.x,local.y-.12);
+              vec2 p=vec2(-local.x-.016,local.y-.12);
               vec2 q=mat2(.997,.078,-.078,.997)*p;
-              float dist=length(max(abs(q-vec2(.038,-.065))-vec2(.59,.105),vec2(0.)));
+              float dist=length(max(abs(q-vec2(.038,-.065))-vec2(.59,.125),vec2(0.)));
               ao*=1.-.42*exp(-dist*18.);
               ao*=1.-.20*exp(-length(max(abs(q)-vec2(.59,.102),vec2(0.)))*52.);
             }
             color=vec3(1.,.988,.966)*ao*(.61+.23*f+.235*light)+.19*shine;
           }else{
             float strip=pow(abs(dot(R,normalize(vec3(-.22,.75,.5)))),9.);
-            color=vec3(.98,.93,.84)*(.32+.22*light+.72*strip+.73*pow(1.-abs(R.y-.23)*.72,18.));
+            color=vec3(.98,.93,.84)*(.12+.21*light+.94*strip+1.22*pow(1.-abs(R.y-.23)*.72,12.));
           }
           gl_FragColor=vec4(color+.014*grain,1.);
         }`);
@@ -8989,31 +9000,42 @@ def _model_view():
                   .5+.5*t*X,.5-.5*t*Y,kind,ao];
         });
       }
+      // A face acaba na guia Arte. Distribua a faixa até a Dobra pelo
+      // comprimento da superfície curva, terminando na junta com a base.
       const profile=[];
       for(let i=0;i<=36;i++){
         const r=i/36;
-        profile.push([.92*r,.094*(1-r*r),Math.atan(.204*r),data.face*(.893*r+.024*r*r*r)]);
+        profile.push([.92*r,.094*(1-r*r),Math.atan(.204*r),data.face*(.876*r+.006*r*r*r)]);
       }
+      // O último anel da frente é a silhueta vista de frente.
       for(let i=1;i<=28;i++){
         const a=i*pi/56;
-        const t=a<=.97?data.face*(.917+.083*a/.97):data.face+(data.fold-data.face)*.55*(a-.97)/(pi/2-.97);
-        profile.push([.92+.08*Math.sin(a),.08*(Math.cos(a)-1),a+.18*(1-i/28),t]);
+        profile.push([.92+.08*Math.sin(a),.08*(Math.cos(a)-1),a+.18*(1-i/28),
+          data.face*(.882+.118*i/28)]);
+      
       }
-      profile.push([1,-.103,1.57,data.fold],[.998,-.112,1.75,data.fold+.1*(1-data.fold)]);
+      const lip=[];
+      lip.push([1,-.103,1.57],[.998,-.112,1.75],[.993,-.129,2.03],
+        [.982,-.14,2.56],[.955,-.148,2.97],[.939,-.149,3.2],[.931,-.146,3.7],[.928,-.142,4.38]);
+      let previous=profile[profile.length-1],distance=0;
+      for(const row of lip){
+        distance+=Math.hypot(row[0]-previous[0],row[1]-previous[1]);
+        row.push(distance);previous=row;
+      }
+      for(const [r,z,b,s] of lip)profile.push([r,z,b,data.face+(data.fold-data.face)*s/distance]);
+      // A Dobra encontra o vão. O trecho encaixado fica sob a base.
+      profile.push([.927,-.122,4.7,data.fold,.52]);
       shell(profile,0);
-      // Bordo branco prensado e junta da base.
-      shell([[.998,-.112,1.61,0],[.993,-.129,2.03,0],[.982,-.14,2.56,0],
-        [.961,-.148,2.97,0],[.95,-.149,3.2,0,.87],[.943,-.144,4,0,.62],
-        [.937,-.143,3.75,0,.65],[.926,-.148,3.1,0],[.86,-.168,3.14,0]],1);
-      shell([[.874,-.162,2.69,0,.97],[.857,-.17,2.53,0],[.845,-.197,2.2,0],
-        [.828,-.212,2.68,0],[.805,-.216,pi,0],[.782,-.208,3.72,0],
+      shell([[.927,-.122,pi,0,.35],[.922,-.122,1.6,0,.46],[.922,-.144,1.66,0,.66],
+        [.918,-.156,1.98,0,.94],[.902,-.18,2.31,0],[.877,-.201,2.67,0],
+        [.85,-.213,2.99,0],[.824,-.216,pi,0],[.805,-.214,3.28,0],[.782,-.208,3.72,0],
         [.766,-.188,4.2,0],[.743,-.084,4.52,0,.93],[.73,-.059,4.04,0,.82],
         [.704,-.052,pi,0,.88],[.64,-.052,pi,0,.99],[0,-.052,pi,0]],1);
       const C=Math.cos(.078),S=Math.sin(.078);
       function fitting(x,y,z,nx,ny,nz,metal=2){
-        return [-C*x-S*y,.12-S*x+C*y,-z,-C*nx-S*ny,-S*nx+C*ny,-nz,0,0,metal,1];
+        return [-.016-C*x-S*y,.12-S*x+C*y,-z,-C*nx-S*ny,-S*nx+C*ny,-nz,0,0,metal,1];
       }
-      function box(x,y,z,w,h,d,r){
+      function box(x,y,z,w,h,d,r,kind=2){
         const half=[w/2,h/2,d/2];
         for(let axis=0;axis<3;axis++)for(const sign of [-1,1]){
           grid(16,16,(u,v)=>{
@@ -9023,27 +9045,39 @@ def _model_view():
             const core=p.map((q,k)=>Math.sign(q)*Math.min(Math.abs(q),half[k]-r));
             const delta=p.map((q,k)=>q-core[k]),len=Math.hypot(...delta);
             const n=delta.map(q=>q/len);
-            return fitting(x+core[0]+r*n[0],y+core[1]+r*n[1],z+core[2]+r*n[2],...n);
+            return fitting(x+core[0]+r*n[0],y+core[1]+r*n[1],z+core[2]+r*n[2],...n,kind);
           });
         }
       }
-      box(0,0,.071,1.26,.30,.052,.023);
-      box(-.49,.005,.132,.265,.205,.099,.04);
-      box(-.49,.035,.175,.269,.213,.074,.036);
-      for(const y of [-.067,.105])box(.492,y,.138,.254,.061,.09,.026);
-      box(.587,.018,.138,.064,.181,.09,.03);
-      for(const x of [-.2,.25])box(x,-.017,.115,.029,.11,.054,.012);
-      const wire=[[-.505,.055,.174],[.365,.055,.174]];
-      for(let j=0;j<=36;j++){
-        const a=pi*j/36;
-        wire.push([.50+.046*Math.sin(a),.012+.043*Math.cos(a),.15+.024*Math.cos(a)]);
+      // Placa com dois rasgos para o retorno do arame.
+      box(0,0,.069,1.265,.296,.042,.021,2.1);
+      box(0,.014,.092,1.255,.268,.058,.027,2.2);
+      box(-.499,-.008,.132,.223,.189,.062,.021);
+      box(-.503,.064,.178,.268,.217,.089,.044);
+      // Fecho em C com uma única peça superior e apoios por baixo.
+      box(.492,.037,.16,.27,.249,.102,.045,2.4);
+      box(.505,-.044,.143,.214,.065,.065,.026);
+      box(.593,.036,.144,.05,.19,.073,.021);
+      box(.499,.124,.144,.191,.04,.066,.018);
+      const wire=[[-.49,.071,.175],[.335,.071,.175],[.415,.071,.175]];
+      for(let i=0;i<=40;i++){
+        const a=pi*i/40;
+        wire.push([.466+.077*Math.sin(a),.020+.051*Math.cos(a),.153+.022*Math.cos(a)]);
       }
-      wire.push([-.42,-.031,.126]);
-      grid(24,wire.length-1,(u,v,i)=>{
+      wire.push([.432,-.043,.123],[.417,-.044,.117],[.402,-.04,.11],
+                [.397,-.032,.106],[.402,-.022,.102],[.418,-.008,.101]);
+      for(let i=0;i<=48;i++){
+        const a=pi*i/48;
+        wire.push([.465+.069*Math.sin(a),.001+.021*Math.cos(a),.099]);
+      }
+      wire.push([.308,-.023,.099],[-.206,-.023,.099]);
+      grid(32,wire.length-1,(u,v,i)=>{
         const a=wire[Math.max(i-1,0)],b=wire[Math.min(i+1,wire.length-1)];
-        const heading=Math.atan2(b[1]-a[1],b[0]-a[0]),d=Math.sin(2*pi*u);
-        const nx=-d*Math.sin(heading),ny=d*Math.cos(heading),nz=Math.cos(2*pi*u);
-        const [x,y,z]=wire[i],r=.014;
+        const dx=b[0]-a[0],dy=b[1]-a[1],dz=b[2]-a[2];
+        const h=Math.hypot(dx,dy),len=Math.hypot(h,dz);
+        const c=Math.cos(2*pi*u),s=Math.sin(2*pi*u);
+        const nx=(-dy*c-dx*dz*s/len)/h,ny=(dx*c-dy*dz*s/len)/h,nz=h*s/len;
+        const [x,y,z]=wire[i],r=.013;
         return fitting(x+r*nx,y+r*ny,z+r*nz,nx,ny,nz,3);
       });
       if(vertices.length/10>=65536)throw Error('Malha excedeu o limite');
@@ -9058,7 +9092,7 @@ def _model_view():
       const film=gl.getUniformLocation(program,'film');
       const pairBase=layer(1440,1080);
       let cached=false,frame=0;
-      let x=-.07,y=-.12,drag=null,ready=false,pair=true,holo=true;
+      let x=0,y=0,drag=null,ready=false,pair=true,holo=true;
       function paint(angle,pitch,cx,cy,r){
         gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
         gl.uniform2f(tilt,angle,pitch);
@@ -9111,13 +9145,29 @@ def _model_view():
         photo.src=data.studio;
       }
       const img=new Image();
-      img.onload=()=>{upload(tex,img);ready=true;draw();};
+      img.onload=()=>{
+        // Evite que a filtragem da textura misture pixels da sangria oculta.
+        const side=img.naturalWidth,half=side/2,tile=layer(side);
+        const sampler=tile.getContext('2d');
+        sampler.drawImage(img,0,0);
+        const pixels=sampler.getImageData(0,0,side,side),rgba=new Uint32Array(pixels.data.buffer);
+        const limit=half*data.fold-1;
+        for(let j=0;j<side;j++)for(let i=0;i<side;i++){
+          const x=i+.5-half,y=j+.5-half;
+          const radius=data.square?Math.max(Math.abs(x),Math.abs(y)):Math.sqrt(x*x+y*y);
+          if(radius<=limit)continue;
+          const scale=(limit-1)/radius;
+          rgba[j*side+i]=rgba[Math.floor(half+y*scale)*side+Math.floor(half+x*scale)];
+        }
+        sampler.putImageData(pixels,0,0);
+        upload(tex,tile);ready=true;draw();
+      };
       img.src=data.image;
       buttons.forEach((b,i)=>b.onclick=()=>{
         if(i===4)holo=!holo;
         else{
           pair=i===0;
-          x=[-.07,0,-.31,0][i];y=[-.12,0,-.744,-1.444][i];
+          x=[0,0,-.31,0][i];y=[0,0,-.744,-1.444][i];
         }
         draw();
       });
