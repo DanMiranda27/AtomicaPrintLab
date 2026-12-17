@@ -8879,22 +8879,22 @@ def _model_view():
     return st.components.v2.component("atomica_button_model", html="""
     <div class="model">
       <div class="mock-stage">
-        <div class="mock-views"><button>Frente e verso</button><button>Só frente</button></div>
+        <div class="mock-views"><button aria-pressed="true">Botton Único</button><button aria-pressed="false">Botton Duplo</button></div>
         <canvas width="1440" height="1080" tabindex="0" aria-label="Arraste cada botton para girar. Use Tab e as setas pelo teclado."></canvas>
         <div class="mock-views"><button>45°</button><button>Lateral</button><button>Restaurar posição</button></div>
         <small class="help"></small>
       </div>
       <div class="mock-tools">
-        <div class="head">Acabamento <button class="foil" aria-pressed="true">Ativo</button></div>
+        <div class="head">Acabamento <button class="foil" aria-pressed="false">Desativado</button></div>
         <select class="finish" aria-label="Efeito holográfico">
           <option value="0">Furta-cor</option>
           <option value="1">Glitter</option>
           <option value="2">Estrelas</option>
         </select>
-        <label>Intensidade <output></output><input class="strength" type="range" min="0" max="100" value="65"></label>
-        <label>Tom do reflexo <output></output><input class="hue" type="range" min="0" max="360" value="0"></label>
-        <label>Brilho <output></output><input class="shine" type="range" value="60"></label>
-        <label>Rugosidade <output></output><input class="rough" type="range" value="32"></label>
+        <label>Intensidade <output></output><input class="strength" type="range" min="0" max="100" value="30"></label>
+        <label>Tom do reflexo <output></output><input class="hue" type="range" min="0" max="100" value="0"></label>
+        <label>Brilho <output></output><input class="shine" type="range" value="100"></label>
+        <label>Rugosidade <output></output><input class="rough" type="range" value="0"></label>
         <div class="head">Fundo</div>
         <div class="mock-row">
           <select aria-label="Fundo" class="bg"><option value="paper">Estúdio</option><option value="color">Cor sólida</option><option value="photo">Imagem</option><option value="alpha">Transparente</option></select>
@@ -9043,7 +9043,7 @@ def _model_view():
               vec3 tint=smoothstep(vec3(-.18),vec3(1.17),prism);
               float luma=dot(rgb,vec3(.2126,.7152,.0722));
               float bands=.5+.5*cos(6.283185*(optical*.77+.17*p.x));
-              float opacity=clamp(film*(1.15-.63*rough)*(.36+.22*bands)*(.64+.36*gloss),0.,.81);
+              float opacity=clamp(film*(1.15-.63*rough)*(.21+.14*bands)*(.75+.25*gloss),0.,.57);
               vec3 iridescent=tint*(.84+.16*luma)+rgb*.28;
               color=mix(rgb,iridescent,opacity);
             }else{
@@ -9211,7 +9211,7 @@ def _model_view():
       const finish=$('.finish'),finishId=uniform('finish'),texel=uniform('texel');
       gl.uniform1f(uniform('faceRatio'),data.face);
       const strength=$('.strength'),hue=$('.hue'),shine=$('.shine'),texture=$('.rough');
-      let frame=0,drag=null,ready=false,pair=true,holo=true,selected=0,photoBg=null;
+      let frame=0,drag=null,ready=false,pair=false,holo=false,selected=0,photoBg=null;
       const poses=[[0,0],[Math.PI+.018,-.095]];
       let positions=[];
       function sizes(){
@@ -9234,7 +9234,7 @@ def _model_view():
         gl.uniform1f(finishId,Number(finish.value));
         gl.uniform1f(texel,1/(canvas.width*.68));
         gl.uniform1f(film,holo?strength.value/65:0);
-        gl.uniform1f(phaseShift,hue.value*Math.PI/180);
+        gl.uniform1f(phaseShift,hue.value*2*Math.PI/100);
         gl.uniform1f(gloss,shine.value/60);
         gl.uniform1f(rough,texture.value/100);
         gl.bindTexture(gl.TEXTURE_2D,tex);
@@ -9268,13 +9268,13 @@ def _model_view():
         }
         positions=layout(screen.width,screen.height);
         if(ready)scene(ctx,positions);
-        buttons[0].setAttribute('aria-pressed',String(pair));
-        buttons[1].setAttribute('aria-pressed',String(!pair));
+        buttons[0].setAttribute('aria-pressed',String(!pair));
+        buttons[1].setAttribute('aria-pressed',String(pair));
         foil.setAttribute('aria-pressed',String(holo));
         foil.textContent=holo?'✓ Ativo':'Desativado';
         strength.disabled=hue.disabled=!holo;
         file.hidden=bg.value!=='photo';
-        for(const s of [strength,hue,shine,texture])s.previousElementSibling.textContent=s.value+(s===hue?'°':'%');
+        for(const s of [strength,hue,shine,texture])s.previousElementSibling.textContent=s.value+'%';
         $('.help').textContent=pair?'Arraste cada peça para girar. Ângulos aplicados '+(selected?'à peça de trás.':'à peça da frente.'):'Arraste para girar ou use as setas.';
         if(!busy){
           save.disabled=!ready||(bg.value==='photo'&&!photoBg);
@@ -9285,7 +9285,7 @@ def _model_view():
       function queue(){if(!frame)frame=requestAnimationFrame(()=>{frame=0;draw()})}
       function preset(i){
         if(i===0||i===1||i===4){
-          if(i!==4)pair=i===0;
+          if(i!==4)pair=i===1;
           selected=0;poses[0]=[0,0];poses[1]=[Math.PI+.018,-.095];
         }else poses[selected]=[selected?Math.PI:0,0].map((v,j)=>v+(i===2?[-.31,-.744]:[0,-1.444])[j]);
         draw();
