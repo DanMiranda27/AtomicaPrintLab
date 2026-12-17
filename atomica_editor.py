@@ -1351,6 +1351,30 @@ def _draw_shape(draw: ImageDraw.ImageDraw, shape: str, bbox, *, outline=None, fi
         draw.ellipse(bbox, outline=outline, fill=fill, width=width)
 
 
+def _circle_alpha(size, diameter):
+    """Cobertura subpixel simétrica, sem anéis do filtro de reamostragem."""
+    import numpy as np
+
+    w, h = size
+    radius = diameter / 2
+    x = np.arange(w, dtype=np.float64) + .5 - w/2
+    y = np.arange(h, dtype=np.float64) + .5 - h/2
+    mask = np.zeros((h, w), dtype=np.uint8)
+    # Calcule só no anel de transição, sem ampliar o bitmap inteiro.
+    for row in range(0, h, 128):
+        block = mask[row:row+128]
+        d2 = y[row:row+128, None]**2 + x[None, :]**2
+        block[d2 < (radius-1)**2] = 255
+        iy, ix = np.where(abs(d2-radius**2) <= 2*radius+1)
+        px, py = x[ix], y[row+iy]
+        area = np.zeros_like(px)
+        for step in range(16):
+            half = np.sqrt(np.maximum(0., radius**2-(py+(step+.5)/16-.5)**2))
+            area += np.clip(np.minimum(px+.5, half)-np.maximum(px-.5, -half), 0., 1.)
+        block[iy, ix] = np.rint(area*(255/16)).astype(np.uint8)
+    return Image.fromarray(mask)
+
+
 def _shape_mask(shape: str, size: tuple[int, int], diameter_px: float) -> Image.Image:
     mask = Image.new("L", size, 0)
     c_x, c_y = size[0] / 2, size[1] / 2
@@ -1489,6 +1513,30 @@ def _cover_circle_fringe(layer, radius, solid=None, *, preserve_alpha=False):
                              (abs(current[:,:3]-solid).max(axis=1) <= 40))
                     rgb[match] = solid
                     use |= match
+                # Um PNG antigo pode trazer branco misturado à própria cor,
+                # mesmo com alfa 255. Confirme a direção da mistura em RGB.
+                edge = (rr >= radius-min(rim, max(3., radius*.006)))
+                # A amostra mais profunda pode atingir um detalhe do desenho.
+                local = ((p[:,3] >= 250) & (q[:,3] >= 250) &
+                         (abs(p[:,:3]-q[:,:3]).max(axis=1) <= 10))
+                if np.any(edge & ~local):
+                    inner = probe(max(4., rim*.75))
+                    local |= ((p[:,3] >= 250) & (inner[:,3] >= 250) &
+                              (abs(p[:,:3]-inner[:,:3]).max(axis=1) <= 10))
+                near = edge & local & ~stable
+                rgb[near] = p[near,:3]
+                if solid is not None:
+                    rgb[near & (abs(p[:,:3]-solid).max(axis=1) <= 10)] = solid
+                use |= near & ((current[:,3] < 220) | (current[:,:3].min(axis=1) >= 246) |
+                               (abs(current[:,:3]-rgb).max(axis=1) <= 48))
+                candidates = np.flatnonzero(edge & local & ~use)
+                if candidates.size:
+                    base = rgb[candidates].astype(np.float32)
+                    delta = current[candidates,:3] - base
+                    white = 255. - base
+                    amount = (delta*white).sum(1) / np.maximum(1., (white*white).sum(1))
+                    residual = abs(delta - white*amount[:,None]).max(1)
+                    use[candidates] = (amount > 0) & (amount <= 1.05) & (residual <= 24)
                 block[yy[use],xx[use],:3] = rgb[use]
                 block[yy[use],xx[use],3] = 255
         if preserve_alpha:
@@ -5493,15 +5541,28 @@ def get_image_editor_component():
               if(solid && d>=r-rim && p && diff(p,bg)<=10 && diff(cur,bg)<=40) {
                 dest.set(bg,pos); if(!shifted) dest[pos+3]=255; continue;
               }
-              if(!p||!q||!v||diff(p,q)>10||diff(q,v)>10) continue;
-              const rgb=p.map((a,i)=>Math.round((a+q[i]+v[i])/3));
+              if(!p) continue;
+              const pair=q && diff(p,q)<=10;
+              if(!pair) {
+                const inner=sample(Math.max(4,rim*.75));
+                if(!inner || diff(p,inner)>10) continue;
+              }
+              const deep=pair && v && diff(q,v)<=10;
+              if(!deep && d<r-Math.min(rim,Math.max(3,r*.006))) continue;
+              const rgb=deep?p.map((a,i)=>Math.round((a+q[i]+v[i])/3)):p.slice();
               const close=solid && diff(rgb,bg)<=10;
               if(d<r-rim && (!close||diff(cur,p)>10)) continue;
               if(close) {
                 const t=Math.min(1,Math.max(0,(d-r+width)/(width-rim)));
                 for(let j=0;j<3;j++) rgb[j]+= (bg[j]-rgb[j])*t*t*(3-2*t);
               }
-              if(diff(cur,rgb)>48 && input[pos+3]>=220 && Math.min(...cur)<246) continue;
+              if(diff(cur,rgb)>48 && input[pos+3]>=220 && Math.min(...cur)<246) {
+                if(d<r-Math.min(rim,Math.max(3,r*.006))) continue;
+                const w=rgb.map(a=>255-a), delta=cur.map((a,i)=>a-rgb[i]);
+                const dot=a=>a.reduce((n,v,i)=>n+v*w[i],0);
+                const t=dot(delta)/Math.max(1,dot(w));
+                if(t<=0 || t>1.05 || diff(delta,w.map(a=>a*t))>24) continue;
+              }
               dest.set(rgb,pos); if(!shifted) dest[pos+3]=255;
             }
           }
@@ -7087,17 +7148,7 @@ def build_button_art_png(
         # PNG individual redondo: preserva a arte e o preenchimento dentro do
         # corte, mas remove os quatro cantos externos com transparência real.
         rgba = artwork.convert("RGBA")
-        scale = 2
-        hi_size = (rgba.width * scale, rgba.height * scale)
-        hi_mask = Image.new("L", hi_size, 0)
-        radius = (spec.cut * ppm / 2) * scale
-        center_x, center_y = hi_size[0] / 2, hi_size[1] / 2
-        ImageDraw.Draw(hi_mask).ellipse(
-            [center_x - radius, center_y - radius, center_x + radius, center_y + radius],
-            fill=255,
-        )
-        circle_mask = hi_mask.resize(rgba.size, Image.Resampling.LANCZOS)
-        rgba.putalpha(ImageChops.multiply(rgba.getchannel("A"), circle_mask))
+        rgba.putalpha(_circle_alpha(rgba.size, spec.cut * ppm))
         artwork = rgba
     buffer = io.BytesIO()
     artwork.save(buffer, format="PNG", dpi=(dpi, dpi), optimize=True)
@@ -7130,7 +7181,7 @@ def _batch_png_export_signature(item_ids: list[int], spec: ButtonSpec, dpi: int)
         ))
     signature_data = (
         spec.shape, float(spec.size), float(spec.cut), float(spec.art), int(dpi),
-        tuple(payload),
+        "edge44-v1", tuple(payload),
     )
     return hashlib.sha256(repr(signature_data).encode("utf-8")).hexdigest()
 
@@ -10234,7 +10285,7 @@ def main():
                         round(float(zoom), 6), round(float(off_x), 5), round(float(off_y), 5),
                         bg, fit_mode, background_mode, round(float(blur_mm), 4),
                     )
-                    png_signature = hashlib.sha256(repr(png_signature_data).encode("utf-8")).hexdigest()
+                    png_signature = hashlib.sha256(repr(("edge44-v1", png_signature_data)).encode("utf-8")).hexdigest()
                     with export_cols[0]:
                         prepare_png = st.button(
                             "Preparar PNG",
@@ -10624,7 +10675,7 @@ def main():
                         for entry in runtime_groups
                     )
                     sig = (
-                        "art_batch", item_signature, size_key, page_w, page_h,
+                        "art_batch", "edge44-v1", item_signature, size_key, page_w, page_h,
                         margin, gap, mode, guides,
                     )
 
