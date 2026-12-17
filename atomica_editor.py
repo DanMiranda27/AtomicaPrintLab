@@ -935,25 +935,39 @@ def _inside_dark_ring(source: Image.Image, cx: float, cy: float, radius: float) 
     return radii[len(radii)//20] - max(1, radius * 0.009)
 
 
-def _outer_artwork_circle(source: Image.Image) -> dict | None:
+def _geometry_sample(source):
+    if source.mode == "RGBA" and source.width == source.height:
+        if max(source.size) <= 640:
+            return source
+        return source.resize((640,640), Image.Resampling.LANCZOS)
+    sample = source.convert("RGBA")
+    sample.thumbnail((640, 640), Image.Resampling.LANCZOS)
+    return sample
+
+
+def _outer_artwork_circle(source: Image.Image, sample=None) -> dict | None:
     """Busca o contorno circular externo entre margens brancas ou transparentes."""
     import random
 
     # A análise não altera a imagem nem a resolução usada para impressão.
     width, height = source.size
-    sample = source.convert("RGBA")
-    sample.thumbnail((640, 640), Image.Resampling.LANCZOS)
-    sw, sh = sample.size
+    if sample is None and source.mode == "RGBA":
+        alpha = source.getchannel("A")
+        alpha.thumbnail((640, 640), Image.Resampling.LANCZOS, reducing_gap=None)
+    else:
+        sample = _geometry_sample(source) if sample is None else sample
+        alpha = sample.getchannel("A")
+    sw, sh = alpha.size
     scale = max(width, height) / max(sw, sh)
-    alpha = sample.getchannel("A")
     opaque = alpha.point([0] * 32 + [255] * 224)
-    r, g, b, _ = sample.split()
-    # Branco quase puro também cobre pequenos artefatos de compressão JPEG.
-    ink = ImageChops.darker(r, ImageChops.darker(g, b)).point([255] * 244 + [0] * 12)
-    masks = []
-    if alpha.getextrema()[0] < 32:
-        masks.append(opaque)
-    masks.append(ImageChops.multiply(opaque, ink))
+    def masks():
+        if alpha.getextrema()[0] < 32:
+            yield opaque
+        # Só examine as cores se a transparência não delimitar um círculo.
+        color = sample if sample is not None else _geometry_sample(source)
+        r, g, b, _ = color.split()
+        ink = ImageChops.darker(r, ImageChops.darker(g, b)).point([255] * 244 + [0] * 12)
+        yield ImageChops.multiply(opaque, ink)
 
     def extremes(mask, transpose):
         if transpose:
@@ -969,7 +983,7 @@ def _outer_artwork_circle(source: Image.Image) -> dict | None:
             for edge in (a - start, b - start + 1):
                 yield (row + 0.5, edge) if transpose else (edge, row + 0.5)
 
-    for mask in masks:
+    for mask in masks():
         points = list(extremes(mask, False)) + list(extremes(mask, True))
         if len(points) < 32:
             continue
@@ -996,6 +1010,8 @@ def _outer_artwork_circle(source: Image.Image) -> dict | None:
             matches = [(a, b) for a, b in points if lo <= (a-cx)**2 + (b-cy)**2 <= hi]
             if len(matches) > best_count:
                 best_count, best = len(matches), matches
+                if best_count == len(points):
+                    break
         if not best or best_count < len(points) * 0.62:
             continue
         # Recalcula o círculo por mínimos quadrados a partir do contorno aceito.
@@ -1033,26 +1049,30 @@ def _outer_artwork_circle(source: Image.Image) -> dict | None:
 @st.cache_data(show_spinner=False, max_entries=256)
 def visible_artwork_fit(image_digest: str, _data: bytes) -> dict | None:
     """Enquadramentos proporcionais do conteúdo real nas guias Arte e Corte."""
-    with Image.open(io.BytesIO(_data)) as source:
-        width, height = source.size
-        detected = _outer_artwork_circle(ImageOps.exif_transpose(source))
-        mask = None
-        if "A" in source.getbands() or "transparency" in source.info or getattr(source, "has_transparency_data", False):
-            alpha = ImageOps.exif_transpose(source.convert("RGBA")).getchannel("A")
-            width, height = alpha.size
-            # Desconsidera resíduos de recorte, mas aceita imagens translúcidas.
-            mask = alpha.point([0] * 8 + [255] * 248)
+    with Image.open(io.BytesIO(_data)) as raw:
+        return _fit_decoded(_oriented_source(raw))
+
+
+def _oriented_source(raw):
+    return raw if raw.getexif().get(274, 1) in (0, 1) else ImageOps.exif_transpose(raw)
+
+
+def _fit_decoded(source, sample=None):
+    width, height = source.size
+    detected = _outer_artwork_circle(source, sample)
+    mask = None
+    if "A" in source.getbands() or "transparency" in source.info or getattr(source, "has_transparency_data", False):
+        alpha = (source if source.mode == "RGBA" else source.convert("RGBA")).getchannel("A")
+        mask = alpha.point([0] * 8 + [255] * 248)
+        bounds = mask.getbbox()
+        if not bounds:
+            mask = alpha.point([0] + [255] * 255)
             bounds = mask.getbbox()
-            if not bounds:
-                mask = alpha.point([0] + [255] * 255)
-                bounds = mask.getbbox()
-            if not bounds:
-                return None
-            left, top, right, bottom = bounds
-        else:
-            if source.getexif().get(274) in {5, 6, 7, 8}:
-                width, height = height, width
-            left, top, right, bottom = 0, 0, width, height
+        if not bounds:
+            return None
+        left, top, right, bottom = bounds
+    else:
+        left, top, right, bottom = 0, 0, width, height
 
     w, h = right - left, bottom - top
     # No círculo, mede a extremidade visível mais distante do centro.
@@ -1123,6 +1143,39 @@ def _encode_pool_thumbnail(image_bytes: bytes, size: int = 96) -> str:
         # A redução acontece antes da conversão RGBA para limitar uso de memória.
         working.thumbnail((size - 8, size - 8), Image.Resampling.BILINEAR, reducing_gap=3.0)
         thumb = working.convert("RGBA")
+    return _tile_url(thumb, size)
+
+
+def _prepare_import(data, keep_preview, preview_limit):
+    """Abre a imagem uma vez. Retorna só os dados necessários ao Pool."""
+    with Image.open(io.BytesIO(data)) as raw:
+        source = _oriented_source(raw)
+        # Para discos transparentes reduza só o alfa na análise. A prova
+        # visual é independente e nunca substitui o arquivo de produção.
+        if source.mode == "RGBA" and max(source.size) > 640:
+            fit = _fit_decoded(source)
+            limit = preview_limit or 128
+            sample = source.reduce(max(1, max(source.size)//limit))
+            if max(sample.size) > limit*1.25:
+                sample.thumbnail((limit, limit), Image.Resampling.BILINEAR)
+        else:
+            sample = _geometry_sample(source)
+            fit = _fit_decoded(source, sample)
+        factor = min(1., MAX_SOURCE_PX / max(source.size))
+        dims = tuple(max(1, round(v*factor)) for v in source.size)
+        thumb = sample.copy()
+        thumb.thumbnail((88, 88), Image.Resampling.BILINEAR, reducing_gap=3.)
+        preview = None
+        if keep_preview:
+            preview = sample.copy() if sample is raw else sample
+        elif preview_limit:
+            buffer = io.BytesIO()
+            sample.save(buffer, format="WEBP", lossless=True, method=0)
+            preview = buffer.getvalue()
+        return _tile_url(thumb, 96), fit, dims, preview
+
+
+def _tile_url(thumb, size):
     tile = Image.new("RGBA", (size, size), "white")
     tile.alpha_composite(thumb, ((size - thumb.width) // 2, (size - thumb.height) // 2))
     buffer = io.BytesIO()
@@ -1260,6 +1313,13 @@ def _sync_processed_artwork(item: dict, progress_callback=None) -> None:
     signature_source = repr((original_digest, tuple(sorted(params.items())))).encode("utf-8")
     signature = hashlib.sha256(signature_source).hexdigest()
     if item.get("_processed_image_signature") == signature:
+        return
+
+    # Sem ajustes, mantenha a referência aos bytes e à miniatura já validados.
+    if (params == IMAGE_ADJUSTMENT_DEFAULTS and item.get("image_digest") == original_digest
+            and item.get("thumbnail_data_url") and not item.get("image_processing_error")):
+        item["image"] = original
+        item["_processed_image_signature"] = signature
         return
 
     use_ai = bool(params["remove_background"])
@@ -7037,81 +7097,170 @@ def get_artwork_pool_component():
         "atomica_artwork_pool", html=html, css=css, js=js
     )
 
-@st.cache_data(show_spinner=False, max_entries=256, hash_funcs={bytes: lambda _value: 0})
-def render_button_screen_preview_cached(
-    image_digest: str,
-    image_bytes: bytes,
-    spec: ButtonSpec,
-    ppm: float,
-    zoom: float,
-    off_x: float,
-    off_y: float,
-    fit_mode: str,
-    background_mode: str,
-    blur_mm: float,
-    item_bg: str,
-    background_image_digest: str,
-    background_image_bytes: bytes,
-    guides: tuple,
-) -> Image.Image:
-    """Cacheia cada botton individual; alterar uma arte não redesenha as demais."""
-    image = load_image_preview(image_digest, image_bytes, 1200)
-    custom_background = (
-        load_image_preview(background_image_digest, background_image_bytes, 1200)
-        if background_image_bytes else None
-    )
-    return render_button(
-        spec, image, ppm=ppm, zoom=zoom, off_x=off_x, off_y=off_y,
-        bg=item_bg, guides=guides, pad_mm=0.5, line_mm=0.25,
-        fit_mode=fit_mode, blur_mm=blur_mm, background_mode=background_mode,
-        background_image=custom_background,
-        ss=2,
-    )
+@st.cache_resource(show_spinner=False)
+def _sheet_workers():
+    from concurrent.futures import ThreadPoolExecutor
+    return ThreadPoolExecutor(max_workers=2, thread_name_prefix="folha")
 
 
-@st.cache_data(show_spinner=False, max_entries=16, hash_funcs={bytes: lambda _value: 0})
-def render_mixed_sheet_preview_cached(
-    item_payload: tuple,
-    placements: tuple,
-    spec: ButtonSpec,
-    page_w: float,
-    page_h: float,
-    bg: str,
-    guides: tuple,
-    preview_ppm: float | None = None,
-    footer_margin_mm: float = 5.0,
-) -> Image.Image:
-    """Monta a prévia reutilizando imagens de bottons já rasterizadas em cache.
+def _sheet_source(data):
+    with Image.open(io.BytesIO(data)) as raw:
+        src = _oriented_source(raw)
+        reduced = _geometry_sample(src)
+        return reduced.copy() if reduced is raw else reduced
 
-    preview_ppm permite gerar uma cópia independente em resolução de tela
-    (96 CSS px/pol.) para a visualização física calibrável.
-    """
-    ppm = (
-        float(preview_ppm)
-        if preview_ppm is not None and math.isfinite(float(preview_ppm)) and float(preview_ppm) > 0
-        else sheet_preview_pixels_per_mm(page_w, page_h)
+
+def _sheet_frame(rows, positions, spec, page_w, page_h, guides, margin, samples, previous):
+    """Renderização independente da interface, inclusive para folhas vizinhas."""
+    ppm = min(150. / 25.4, 5000. / max(page_w, page_h, 1.))
+    sheet = Image.new("RGB", (round(page_w*ppm), round(page_h*ppm)), "white")
+    ImageDraw.Draw(sheet).rectangle((0, 0, sheet.width-1, sheet.height-1), outline="#C9CED6")
+    tiles = {}
+    for (key, data, custom), (x, y) in zip(rows, positions):
+        if key not in tiles and key in previous:
+            tiles[key] = previous[key]
+        if key not in tiles:
+            digest, zoom, ox, oy, fit, fill, blur, bg, custom_digest = key
+            image = samples.get(digest) or _sheet_source(data)
+            tiles[key] = render_button(
+                spec, image, ppm=ppm, zoom=zoom, off_x=ox, off_y=oy, bg=bg,
+                guides=guides, pad_mm=.5, line_mm=.25, fit_mode=fit, blur_mm=blur,
+                background_mode=fill, background_image=_sheet_source(custom) if custom else None, ss=2,
+            )
+        tile = tiles[key]
+        sheet.paste(tile, (round(x*ppm-tile.width/2), round(y*ppm-tile.height/2)), tile)
+    _draw_sheet_brand_footer_pil(sheet, ppm, margin)
+    real = io.BytesIO()
+    sheet.save(real, format="WEBP", quality=92, method=1)
+    sheet.thumbnail((SHEET_PREVIEW_WIDTH_PX, sheet.height), Image.Resampling.LANCZOS)
+    small = io.BytesIO()
+    sheet.save(small, format="PNG", compress_level=2)
+    # O reaproveitamento de bottons evita remontar a página inteira a cada edição.
+    retained = tiles if sum(t.width*t.height for t in tiles.values()) <= 3000000 else {}
+    return small.getvalue(), "data:image/webp;base64," + base64.b64encode(real.getvalue()).decode("ascii"), retained
+
+
+def _sheet_window(groups, page, count, positions, spec, width, height, guides, margin):
+    """Guarda apenas as páginas adjacentes. A chave acompanha a composição real."""
+    from concurrent.futures import Future
+    jobs = st.session_state.setdefault("_sheet_frames", {})
+    samples = st.session_state.pop("_import_samples", {})
+    wanted = {}
+    # Nos extremos, use a terceira vaga para antecipar mais uma página.
+    for number in (page, page+1, page-1, page+2 if page == 1 else page-2 if page == count else 0):
+        if not 1 <= number <= count:
+            continue
+        entries = _get_items_for_sheet_page(groups, number, len(positions))
+        rows = tuple(((e["image_digest"], e["zoom"], e["off_x"], e["off_y"], e["fit_mode"],
+                       e["background_mode"], e["blur_mm"], e["bg"], e["background_image_digest"]),
+                      (e["sheet_sample"][1] if e.get("sheet_sample") and e["sheet_sample"][0] == e["image_digest"]
+                       and e["zoom"] <= 1.2 else e["image_bytes"]), e["background_image_bytes"]) for e in entries)
+        coords = tuple(positions[:len(rows)])
+        signature = hashlib.sha256(repr((tuple(r[0] for r in rows), coords, spec, width, height,
+                                         tuple(guides), margin)).encode()).hexdigest()
+        wanted[signature] = (rows, coords, spec, width, height, tuple(guides), margin)
+    layout = (spec, width, height, tuple(guides))
+    reuse = st.session_state.get("_sheet_tile_layout") == layout
+    st.session_state["_sheet_tile_layout"] = layout
+    previous = {}
+    for key in list(jobs):
+        if key not in wanted:
+            job = jobs.pop(key)
+            if reuse and job.done() and not job.cancelled() and job.exception() is None:
+                previous.update(job.result()[2])
+            job.cancel()
+    current = next(iter(wanted))
+    if current in jobs:
+        try:
+            frame = jobs[current].result()
+        except Exception:
+            jobs.pop(current)
+    if current not in jobs:
+        frame = _sheet_frame(*wanted[current], samples, previous)
+        jobs[current] = Future()
+        jobs[current].set_result(frame)
+    for key, args in wanted.items():
+        if key not in jobs:
+            jobs[key] = _sheet_workers().submit(_sheet_frame, *args, {}, previous)
+    return current, frame
+
+@st.fragment
+def _show_sheet_pages(runtime_groups, total_qty, positions, spec, page_w, page_h, guides, margin, paper):
+    per_page = len(positions)
+    n_pages = math.ceil(total_qty / per_page)
+    page_key = "_sheet_preview_page_selector"
+    current_page = int(st.session_state.get(page_key, 1) or 1)
+    current_page = max(1, min(n_pages, current_page))
+    st.session_state[page_key] = current_page
+
+    if n_pages > 1:
+        page_nav = st.columns([1.1, 1.6, 1.1], gap="small")
+        with page_nav[0]:
+            st.button(
+                "← Página anterior",
+                key="sheet_preview_page_previous",
+                use_container_width=True,
+                disabled=current_page <= 1,
+                on_click=_step_sheet_preview_page,
+                args=(-1, n_pages),
+            )
+        with page_nav[1]:
+            st.selectbox(
+                "Página da prévia",
+                options=list(range(1, n_pages + 1)),
+                format_func=lambda value: f"Página {value} de {n_pages}",
+                key=page_key,
+                label_visibility="collapsed",
+                filter_mode=None,
+                accept_new_options=False,
+            )
+        with page_nav[2]:
+            st.button(
+                "Próxima página →",
+                key="sheet_preview_page_next",
+                use_container_width=True,
+                disabled=current_page >= n_pages,
+                on_click=_step_sheet_preview_page,
+                args=(1, n_pages),
+            )
+    else:
+        st.caption("Página 1 de 1")
+
+    current_page = int(st.session_state.get(page_key, 1) or 1)
+    frame_key, frame = _sheet_window(
+        runtime_groups, current_page, n_pages, positions, spec,
+        page_w, page_h, guides, float(margin),
     )
-    sheet = Image.new("RGB", (round(page_w * ppm), round(page_h * ppm)), "white")
-    ImageDraw.Draw(sheet).rectangle([0, 0, sheet.width - 1, sheet.height - 1], outline="#C9CED6")
-    for item_index, cx, cy in placements:
-        payload = item_payload[item_index]
-        (
-            image_digest, image_bytes, zoom, off_x, off_y, fit_mode,
-            background_mode, blur_mm, item_bg, background_image_digest,
-            background_image_bytes,
-        ) = payload
-        button = render_button_screen_preview_cached(
-            image_digest, image_bytes, spec, ppm, zoom, off_x, off_y,
-            fit_mode, background_mode, blur_mm, item_bg,
-            background_image_digest, background_image_bytes, guides,
-        )
-        sheet.paste(
-            button,
-            (round(cx * ppm - button.width / 2), round(cy * ppm - button.height / 2)),
-            button,
-        )
-    _draw_sheet_brand_footer_pil(sheet, ppm, footer_margin_mm)
-    return sheet
+    st.image(
+        frame[0],
+        caption=(
+            f"Página {current_page} de {n_pages} · artes repetidas conforme as quantidades "
+            "e a ordem das miniaturas do Pool"
+        ),
+        width=SHEET_PREVIEW_WIDTH_PX,
+    )
+
+    real_size_cache = {"signature": frame_key, "image_data_url": frame[1]}
+
+    real_size_viewer = get_sheet_real_size_viewer_component()
+    real_size_viewer(
+        data={
+            "signature": real_size_cache["signature"],
+            "image_data_url": real_size_cache["image_data_url"],
+            "page_w_mm": float(page_w),
+            "page_h_mm": float(page_h),
+            "page_label": f"{paper} · página {current_page}/{n_pages}",
+            "button_size_mm": float(spec.size),
+            "cut_mm": float(spec.cut),
+        },
+        key="sheet_real_size_viewer",
+        width="stretch",
+    )
+    st.caption(
+        "A visualização em tamanho real usa a referência de 96 px/pol. "
+        "Na tela cheia, calibre a régua de 100 mm com uma régua física. Use os botões + e − para correções finas. "
+        "A calibração fica salva neste navegador e pode ser refeita ao trocar de monitor ou zoom."
+    )
 
 
 def build_button_art_png(
@@ -8960,42 +9109,67 @@ def main():
                     )
                 else:
                     prepared = [None] * len(files_to_prepare)
-                    progress = st.progress(0, text="Preparando miniaturas…") if files_to_prepare else None
+                    progress = st.progress(0, text="Preparando imagens e encaixes…") if files_to_prepare else None
                     if files_to_prepare:
-                        # Dois workers equilibram paralelismo e memória ao lidar com
-                        # fotos grandes; cada falha é isolada para preservar os demais.
-                        with ThreadPoolExecutor(max_workers=min(2, len(files_to_prepare))) as executor:
+                        import os
+                        groups = {}
+                        for index, (_, data, digest, _) in enumerate(files_to_prepare):
+                            groups.setdefault(digest, []).append(index)
+                        capacity = len(compute_layout(page_w, page_h, spec.cut, margin, gap, mode))
+                        available = min(64, max(0, capacity - len(existing_ids_before_upload)))
+                        workers = min(len(groups), 4, os.cpu_count() or 2)
+                        # Limite as decodificações simultâneas para fotos de alta resolução.
+                        for _, data, _, _ in files_to_prepare:
+                            try:
+                                with Image.open(io.BytesIO(data)) as header:
+                                    if header.width * header.height > 8000000:
+                                        workers = min(workers, 2)
+                                        break
+                            except Exception:
+                                pass
+                        with ThreadPoolExecutor(max_workers=workers) as executor:
                             future_indexes = {
-                                executor.submit(prepare_uploaded_artwork, name, data): index
-                                for index, (name, data, _digest, _signature) in enumerate(files_to_prepare)
+                                executor.submit(_prepare_import, files_to_prepare[ids[0]][1],
+                                                ids[0] < available,
+                                                min(640, max(320, round(spec.cut*12))) if ids[0] < min(320, max(available, 3*capacity)) else 0
+                                                ): ids for ids in groups.values()
                             }
                             completed = 0
                             for future in as_completed(future_indexes):
-                                index = future_indexes[future]
+                                ids = future_indexes[future]
                                 try:
-                                    prepared[index] = future.result()
+                                    result = future.result()
+                                    for index in ids:
+                                        prepared[index] = result
                                 except Exception as exc:
-                                    file_name = files_to_prepare[index][0]
-                                    failures.append((file_name, str(exc) or "Formato de imagem inválido."))
-                                completed += 1
-                                progress.progress(
-                                    completed / len(files_to_prepare),
-                                    text=f"Preparando miniaturas… {completed}/{len(files_to_prepare)}",
-                                )
+                                    for index in ids:
+                                        failures.append((files_to_prepare[index][0], str(exc) or "Formato de imagem inválido."))
+                                completed += len(ids)
+                                if completed == len(prepared) or completed % max(1,len(prepared)//60) == 0:
+                                    progress.progress(completed/len(prepared),
+                                        text=f"Preparando imagens e encaixes… {completed}/{len(prepared)}")
                         progress.empty()
 
                     used_item_ids = {int(item.get("id", -1)) for item in st.session_state["artwork_items"]}
                     next_id = max(int(st.session_state.get("artwork_next_id", 1)), max(used_item_ids, default=0) + 1)
+                    preview_total = sum(len(it["_sheet_sample"][1]) for it in st.session_state["artwork_items"]
+                                        if it.get("_sheet_sample"))
                     for index, (file_name, image_bytes, digest, signature) in enumerate(files_to_prepare):
                         prepared_item = prepared[index]
                         if prepared_item is None:
                             continue
-                        thumb_digest, thumb_url = prepared_item
+                        thumb_url, fit, dims, preview = prepared_item
                         item_id = next_id
                         next_id += 1
-                        st.session_state["artwork_items"].append(
-                            _new_artwork_pool_entry(item_id, file_name, image_bytes, thumb_digest or digest, thumb_url, spec)
-                        )
+                        record = _new_artwork_pool_entry(item_id, file_name, image_bytes, digest, thumb_url, spec)
+                        record["_smart_geometry"] = (digest, fit, dims)
+                        if isinstance(preview, bytes):
+                            if preview_total + len(preview) <= 32*1024**2:
+                                record["_sheet_sample"] = (digest, preview)
+                                preview_total += len(preview)
+                        elif preview is not None:
+                            st.session_state.setdefault("_import_samples", {})[digest] = preview
+                        st.session_state["artwork_items"].append(record)
                         added_ids.append(item_id)
                         processed_signatures.add(signature)
 
@@ -9038,6 +9212,10 @@ def main():
     pool_delete_notice = st.session_state.pop("_pool_delete_notice", None)
     if pool_delete_notice:
         st.toast(pool_delete_notice, icon="✅")
+    if not art_items:
+        for job in st.session_state.pop("_sheet_frames", {}).values():
+            job.cancel()
+        st.session_state.pop("_import_samples", None)
     if art_items:
         current_pool_ids = {int(item["id"]) for item in art_items}
         st.session_state["artwork_batch_selected_ids"] = [
@@ -10203,7 +10381,9 @@ def main():
                                 "digest": selected_digest,
                                 "neighbours": neighbours,
                                 "image": editor_image_data_url(selected_digest, selected_item["image"]),
-                                "visible_fit": visible_artwork_fit(selected_digest, selected_item["image"]),
+                                "visible_fit": (selected_item["_smart_geometry"][1]
+                                        if (selected_item.get("_smart_geometry") or (None,))[0] == selected_digest
+                                        else visible_artwork_fit(selected_digest, selected_item["image"])),
                                 "next_smart_fit": _next_smart_fit(saved_edit),
                                 # O backdrop é caro e desnecessário no modo de cor sólida.
                                 "backdrop_image": (
@@ -10573,6 +10753,7 @@ def main():
                         "spec": spec,
                         "image_digest": entry["image_digest"],
                         "image_bytes": entry["image"],
+                        "sheet_sample": entry.get("_sheet_sample"),
                         "zoom": float(edit.get("zoom", 1.0)),
                         "off_x": float(edit.get("offset_x", 0.0)),
                         "off_y": float(edit.get("offset_y", 0.0)),
@@ -10586,86 +10767,7 @@ def main():
 
                 total_qty = sum(entry["qty"] for entry in runtime_groups)
                 if runtime_groups:
-                    n_pages = math.ceil(total_qty / per_page)
-                    page_key = "_sheet_preview_page_selector"
-                    current_page = int(st.session_state.get(page_key, 1) or 1)
-                    current_page = max(1, min(n_pages, current_page))
-                    st.session_state[page_key] = current_page
-
-                    if n_pages > 1:
-                        page_nav = st.columns([1.1, 1.6, 1.1], gap="small")
-                        with page_nav[0]:
-                            st.button(
-                                "← Página anterior",
-                                key="sheet_preview_page_previous",
-                                use_container_width=True,
-                                disabled=current_page <= 1,
-                                on_click=_step_sheet_preview_page,
-                                args=(-1, n_pages),
-                            )
-                        with page_nav[1]:
-                            st.selectbox(
-                                "Página da prévia",
-                                options=list(range(1, n_pages + 1)),
-                                format_func=lambda value: f"Página {value} de {n_pages}",
-                                key=page_key,
-                                label_visibility="collapsed",
-                                filter_mode=None,
-                                accept_new_options=False,
-                            )
-                        with page_nav[2]:
-                            st.button(
-                                "Próxima página →",
-                                key="sheet_preview_page_next",
-                                use_container_width=True,
-                                disabled=current_page >= n_pages,
-                                on_click=_step_sheet_preview_page,
-                                args=(1, n_pages),
-                            )
-                    else:
-                        st.caption("Página 1 de 1")
-
-                    current_page = int(st.session_state.get(page_key, 1) or 1)
-                    current_page_items = _get_items_for_sheet_page(runtime_groups, current_page, per_page)
-                    preview_placements_tuple = tuple(
-                        (index, position[0], position[1])
-                        for index, position in enumerate(positions[:len(current_page_items)])
-                    )
-                    preview_payload = tuple(
-                        (
-                            entry["image_digest"], entry["image_bytes"],
-                            entry["zoom"], entry["off_x"], entry["off_y"],
-                            entry["fit_mode"], entry["background_mode"], entry["blur_mm"], entry["bg"],
-                            entry["background_image_digest"], entry["background_image_bytes"],
-                        )
-                        for entry in current_page_items
-                    )
-                    # Navegar pelo Pool não altera a folha. Reutiliza a página já codificada.
-                    page_signature = (
-                        tuple((row[0], *row[2:10]) for row in preview_payload),
-                        preview_placements_tuple, tuple(_button_scale_profile(spec).values()),
-                        page_w, page_h, tuple(guides), float(margin),
-                    )
-                    page_cache = st.session_state.get("_sheet_display_page")
-                    if not page_cache or page_cache[0] != page_signature:
-                        page_image = render_mixed_sheet_preview_cached(
-                            preview_payload, preview_placements_tuple, spec,
-                            page_w, page_h, "#FFFFFF", tuple(guides),
-                            footer_margin_mm=float(margin),
-                        )
-                        page_buffer = io.BytesIO()
-                        page_image.save(page_buffer, "PNG", compress_level=2)
-                        page_cache = (page_signature, page_buffer.getvalue())
-                        st.session_state["_sheet_display_page"] = page_cache
-                    st.image(
-                        page_cache[1],
-                        caption=(
-                            f"Página {current_page} de {n_pages} · artes repetidas conforme as quantidades "
-                            "e a ordem das miniaturas do Pool"
-                        ),
-                        width=SHEET_PREVIEW_WIDTH_PX,
-                    )
-
+                    _show_sheet_pages(runtime_groups, total_qty, positions, spec, page_w, page_h, guides, margin, paper)
                     item_signature = tuple(
                         (
                             entry["id"], entry["image_digest"], entry["background_image_digest"], entry["qty"],
@@ -10677,54 +10779,6 @@ def main():
                     sig = (
                         "art_batch", "edge44-v1", item_signature, size_key, page_w, page_h,
                         margin, gap, mode, guides,
-                    )
-
-                    # A visualização em tamanho real acompanha a página selecionada.
-                    real_size_signature = hashlib.sha256(
-                        repr((sig, "real-size-viewer-v2", page_w, page_h, current_page)).encode("utf-8")
-                    ).hexdigest()
-                    real_size_cache = st.session_state.get("_sheet_real_size_preview_cache")
-                    if not real_size_cache or real_size_cache.get("signature") != real_size_signature:
-                        # Renderizar a origem em 150 dpi e exibi-la em 96 CSS px/pol.
-                        # A resolução extra reduz a quantização das bordas circulares,
-                        # sem alterar a dimensão física mostrada no monitor.
-                        real_size_ppm = min(150.0 / 25.4, 5000.0 / max(float(page_w), float(page_h), 1.0))
-                        real_size_image = render_mixed_sheet_preview_cached(
-                            preview_payload, preview_placements_tuple, spec,
-                            page_w, page_h, bg, tuple(guides),
-                            preview_ppm=real_size_ppm,
-                            footer_margin_mm=float(margin),
-                        )
-                        real_size_buffer = io.BytesIO()
-                        real_size_image.save(real_size_buffer, format="WEBP", quality=92, method=1)
-                        real_size_data_url = (
-                            "data:image/webp;base64,"
-                            + base64.b64encode(real_size_buffer.getvalue()).decode("ascii")
-                        )
-                        st.session_state["_sheet_real_size_preview_cache"] = {
-                            "signature": real_size_signature,
-                            "image_data_url": real_size_data_url,
-                        }
-                        real_size_cache = st.session_state["_sheet_real_size_preview_cache"]
-
-                    real_size_viewer = get_sheet_real_size_viewer_component()
-                    real_size_viewer(
-                        data={
-                            "signature": real_size_cache["signature"],
-                            "image_data_url": real_size_cache["image_data_url"],
-                            "page_w_mm": float(page_w),
-                            "page_h_mm": float(page_h),
-                            "page_label": f"{paper} · página {current_page}/{n_pages}",
-                            "button_size_mm": float(spec.size),
-                            "cut_mm": float(spec.cut),
-                        },
-                        key="sheet_real_size_viewer",
-                        width="stretch",
-                    )
-                    st.caption(
-                        "A visualização em tamanho real usa a referência de 96 px/pol. "
-                        "Na tela cheia, calibre a régua de 100 mm com uma régua física. Use os botões + e − para correções finas. "
-                        "A calibração fica salva neste navegador e pode ser refeita ao trocar de monitor ou zoom."
                     )
 
                     shape_name = "quadrado" if spec.shape == "square" else "redondo"
