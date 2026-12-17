@@ -1502,6 +1502,75 @@ _FILL_MODES = {"Cor sólida": "color", "Imagem desfocada": "blur",
                "Espelhamento": "mirror", "Degradê inteligente": "gradient"}
 
 
+def _repair_white_ring(layer, radius):
+    """Detecta uma transição circular para branco antes de compor o fundo."""
+    import numpy as np
+
+    c = layer.width / 2
+    if radius < 40 or radius > c + 1:
+        return
+    depth = max(2.5, radius * .011)
+    angle = np.arange(360) * math.tau / 360
+    u, v = np.cos(angle), np.sin(angle)
+    pixels = layer.load()
+
+    def sample(r):
+        return np.array([pixels[min(layer.width-1, int(c+x*r)), min(layer.height-1, int(c+y*r))]
+                         for x, y in zip(u, v)], dtype=np.int16)
+
+    inner = sample(radius-depth)
+    if (inner[:, 3] >= 245).mean() < .94:
+        return
+    # Exija evidência distribuída pelo perímetro. Um reflexo, letras ou
+    # fundo branco contínuo não devem provocar correção no disco inteiro.
+    found = np.zeros(len(angle), dtype=bool)
+    for inset in (.55, 1.25, depth*.45):
+        edge = sample(radius-inset)
+        found |= ((edge[:, 3] >= 100) & (edge[:, :3].min(1) >= 185) &
+                  ((edge[:, :3]-inner[:, :3]).mean(1) > 36))
+    # No JPG a margem branca é opaca. Confirme a transição inclusive
+    # quando o disco é cinza muito claro e o contraste é de poucos níveis.
+    outer_r = radius + max(2., .007*radius)
+    valid = (np.maximum(abs(u), abs(v))*outer_r < c)
+    outer = sample(outer_r)[valid]
+    margin = ((outer[:, 3] >= 245) & (outer[:, :3].min(1) >= 248) &
+              (inner[valid, :3].min(1) <= 244))
+    white_margin = len(margin) >= 180 and margin.mean() > .72
+    if not white_margin and (found.mean() < .24 or (found.reshape(12, -1).sum(1) >= 4).sum() < 7):
+        return
+
+    # Somente a faixa estreita da guia. Prolongue a cor do mesmo raio,
+    # sem mover o centro ou redimensionar a arte.
+    src = np.asarray(layer)
+    axis = np.arange(layer.width)+.5-c
+    for row in range(0, layer.height, 96):
+        dist2 = axis[None, :]**2 + axis[row:row+96, None]**2
+        y, x = np.where((dist2 >= (radius-depth)**2) & (dist2 <= (radius+1.5)**2))
+        if not x.size:
+            continue
+        r = np.sqrt(dist2[y, x])
+        y += row
+        scale = (radius-depth-.75)/r
+        ref = src[(c+axis[y]*scale).astype(int), (c+axis[x]*scale).astype(int)].astype(np.int16)
+        cur = src[y, x].astype(np.int16)
+        delta = cur[:, :3]-ref[:, :3]
+        white = 255.-ref[:, :3]
+        mix = (delta*white).sum(1)/np.maximum(1., (white*white).sum(1))
+        error = abs(delta-white*mix[:, None]).max(1)
+        use = (ref[:, 3] >= 250) & (((mix > .035) & (error < 30)) |
+              ((cur[:, :3].min(1) > 195) & (delta.mean(1) > 15)) |
+              ((cur[:, 3] < 240) & (r <= radius)))
+        if white_margin:
+            # Elimine também pixels mistos da reamostragem, inclusive
+            # nos trechos onde a roupa escura toca o limite do disco.
+            narrow = r >= radius-max(2.1, .0045*radius)
+            use |= narrow & (ref[:, 3] >= 250) & (delta.mean(1) > 2)
+        if use.any():
+            strip = src[row:row+96].copy()
+            strip[y[use]-row, x[use]] = ref[use]
+            layer.paste(Image.fromarray(strip), (0, row))
+
+
 def _cover_circle_fringe(layer, radius, solid=None, *, preserve_alpha=False):
     """Completa a franja alfa e corrige halos opacos em fundos uniformes."""
     import numpy as np
@@ -1764,6 +1833,7 @@ def render_artwork(
                    box_fn(source.width, source.height, diameter, zoom, off_x, off_y),
                    ppm, center, fringe=(radius, solid) if spec.shape == "circle" else None)
         if spec.shape == "circle":
+            _repair_white_ring(foreground, radius)
             _cover_circle_fringe(foreground, radius, solid)
         extend = background_image is None and background_mode in {"mirror", "gradient"}
         if not extend and (effective_fit_mode == "art" or background_image is not None):
@@ -8876,7 +8946,7 @@ def _autosave(settings, h):
 
 @st.cache_resource(show_spinner=False)
 def _model_view():
-    return st.components.v2.component("atomica_button_model", html="""
+    return st.components.v2.component("atomica_button_model_r17", html="""
     <div class="model">
       <div class="mock-stage">
         <div class="mock-views"><button aria-pressed="true">Botton Único</button><button aria-pressed="false">Botton Duplo</button></div>
@@ -9673,8 +9743,8 @@ def _show_model(spec, item, bg, mode, fill, blur, zoom, x, y, custom):
             studio = "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode()
     _model_view()(data={"studio":studio,"image":"data:image/png;base64,"+base64.b64encode(buf.getvalue()).decode(),
                         "face":min(1, spec.art/spec.cut), "fold":min(1,spec.fold/spec.cut), "square":spec.shape=="square"},
-                  key="button_model")
-    st.caption(f"{spec.size:g} mm · O acabamento é ilustrativo e não altera os arquivos de impressão.")
+                  key="button_model_r17")
+    st.caption(f"{spec.size:g} mm · Simulador r17 · O acabamento é ilustrativo e não altera os arquivos de impressão.")
 
 def main():
     st.set_page_config(
@@ -11641,7 +11711,7 @@ def main():
                             on_click=_step_history, args=("past",), use_container_width=True)
                 redo.button("↷ Refazer", key="redo_edit", help="Ctrl+Y ou Ctrl+Shift+Z", disabled=not history["future"],
                             on_click=_step_history, args=("future",), use_container_width=True)
-                if view.button("Ver em 3D", key="model_edit", disabled=selected_item is None, use_container_width=True):
+                if view.button("Ver em 3D", help="Simulador 3D · Logomarca, zoom e vídeo · r17", key="model_edit", disabled=selected_item is None, use_container_width=True):
                     _show_model(spec, selected_item, bg, fit_mode, background_mode, blur_mm, zoom, off_x, off_y,
                                 custom_background_bytes if has_custom_background else None)
                 _history_keys()(key="edit_keys", height=1, on_move_change=_key_move,
