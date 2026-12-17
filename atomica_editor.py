@@ -5308,7 +5308,8 @@ def get_image_editor_component():
       min-width:58px; text-align:center; font-size:13px; font-weight:800;
       color:#DDEAF8; font-variant-numeric:tabular-nums;
     }
-    .fine-panel {margin:9px auto 0;border:1px solid #304863;border-radius:12px;background:#0e1d30;overflow:hidden;}
+    .fine-workspace {width:100%;scroll-margin-block:64px 12px;}
+    .fine-panel {margin:8px auto 0;border:1px solid #304863;border-radius:12px;background:#0e1d30;overflow:hidden;}
     .fine-panel summary {padding:11px 13px;cursor:pointer;font-size:14px;font-weight:700;color:#dfedf9;}
     .fine-panel summary span {float:right;color:#85ddec;font-size:12px;font-weight:500;}
     .fine-line {display:grid;grid-template-columns:82px minmax(35px,1fr) 74px 23px;align-items:center;gap:8px;padding:4px 12px 8px;font-size:13px;}
@@ -5316,6 +5317,31 @@ def get_image_editor_component():
     .fine-line input[type=number] {background:#071625;border:1px solid #436082;color:#f1f7fd;text-align:right;border-radius:7px;padding:7px 3px;font:inherit;font-variant-numeric:tabular-nums;cursor:text;}
     .fine-line input:focus-visible {outline:2px solid #36dbef;outline-offset:2px;}
     .fine-line small {color:#a6bdd2;font-size:12px;}
+    .fine-panel[open] {padding-bottom:5px;}
+    .fine-panel[open] summary {padding-block:8px;}
+    .fine-panel[open] .fine-line {padding-block:2px;}
+    .fine-panel[open] .fine-line input[type=number] {height:31px;}
+    .fine-panel[open] .fine-line input[type=range] {height:30px;margin:0;}
+    .fine-workspace:has(> .fine-panel[open]) > .atomica-editor-stage {
+      max-width:clamp(160px,calc(100dvh - 246px),606px);
+      padding:7px;
+    }
+    .fine-workspace:has(> .fine-panel[open]) > .atomica-editor-stage > canvas {max-width:580px;}
+    @media(max-height:560px) {
+      .atomica-editor-root {container-type:inline-size;}
+      @container (min-width:510px) {
+        .fine-workspace:has(> .fine-panel[open]) {
+          display:grid;grid-template-columns:minmax(0,1fr) minmax(246px,45%);align-items:center;gap:10px;
+        }
+        .fine-workspace:has(> .fine-panel[open]) > .atomica-editor-stage {
+          max-width:clamp(145px,calc(100dvh - 92px),100%);
+        }
+        .fine-panel[open] {margin:0;}
+        .fine-panel[open] .fine-line {grid-template-columns:1fr 68px 22px;gap:4px;padding:3px 10px;}
+        .fine-panel[open] input[type=range] {grid-column:1 / -1;grid-row:2;}
+        .fine-panel[open] summary span {display:none;}
+      }
+    }
     @media(max-width:400px){.fine-line{grid-template-columns:66px minmax(32px,1fr) 65px 20px;gap:5px;padding-inline:8px;font-size:12px;}.fine-panel summary span{font-size:11px}}
     .atomica-editor-hint {
       max-width:660px; margin:0 auto; padding:7px 5px 0;
@@ -5444,7 +5470,10 @@ def get_image_editor_component():
         canvas.height = side;
         canvas.setAttribute('aria-label', 'Editor de botton com quatro alças de redimensionamento');
         stage.appendChild(canvas);
-        rootElement.appendChild(stage);
+        const workspace=document.createElement('div');
+        workspace.className='fine-workspace';
+        workspace.appendChild(stage);
+        rootElement.appendChild(workspace);
         const ctx = canvas.getContext('2d');
         instance.canvas = canvas;
         instance.ctx = ctx;
@@ -5612,8 +5641,22 @@ def get_image_editor_component():
           };
           fine.appendChild(row);
         }
-        fine.ontoggle=()=>redraw();
-        rootElement.appendChild(fine);
+        workspace.appendChild(fine);
+        fine.ontoggle=()=>{
+          redraw();
+          if(!fine.open) return;
+          // Espere o novo tamanho chegar ao contêiner do Streamlit. Só mova a
+          // página ao abrir, nunca durante o arraste ou a digitação.
+          function reveal(){
+            if(!fine.open || !workspace.isConnected) return;
+            const box=workspace.getBoundingClientRect();
+            if(box.top<64 || box.bottom>window.innerHeight-12) {
+              workspace.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+            }
+          }
+          reveal();
+          requestAnimationFrame(reveal);
+        };
 
         const hint = document.createElement('div');
         hint.className = 'atomica-editor-hint';
@@ -9134,6 +9177,7 @@ def main():
     # ---------------- Pool de artes ----------------
     brand.section_title(None, "ARTES DA IMPRESSÃO", brand.CYAN)
     _drop_surface()(key="atomica_drop_zone", height=1, data={})
+    st.caption("Arraste e solte os arquivos em qualquer lugar da tela ou use **Adicionar imagens**.")
     upload_revision = st.session_state["artwork_upload_revision"]
     with st.expander(
         "＋ Adicionar imagens",
