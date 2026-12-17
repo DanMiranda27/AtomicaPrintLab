@@ -257,21 +257,52 @@ def make_qr_code_png(url: str) -> bytes:
     return output.getvalue()
 
 
+def _mobile_brand():
+    """Usa a mesma logo local da barra lateral, em tamanho adequado ao celular."""
+    import base64
+    import io
+    from pathlib import Path
+    from PIL import Image
+    try:
+        with Image.open(Path(__file__).resolve().parent / "assets" / "logo-atomica-print.png") as raw:
+            logo = raw.convert("RGBA")
+        logo.thumbnail((540, 290), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        logo.save(buf, "PNG")
+        return '<img alt="Atômica Print" src="data:image/png;base64,' + base64.b64encode(buf.getvalue()).decode("ascii") + '">'
+    except OSError:
+        return "<strong>Atômica Print Lab</strong>"
+
+
 def _mobile_upload_html(token: str) -> str:
     token_json = json.dumps(token)
     return """<!doctype html>
 <html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#101923"><title>Enviar imagens · Atômica Print Lab</title>
+<meta name="theme-color" content="#10131d"><title>Enviar imagens · Atômica Print Lab</title>
 <style>
-:root{color-scheme:dark;font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#101923;color:#eef4fa}
-*{box-sizing:border-box}body{margin:0;padding:24px 16px 40px;min-height:100vh;background:radial-gradient(circle at 50% 0,#1a3550,#101923 65%)}
-main{max-width:520px;margin:0 auto}.brand{font-size:12px;letter-spacing:.12em;font-weight:800;color:#6ed3e1}.panel{margin-top:18px;padding:20px;border:1px solid #34516e;border-radius:18px;background:#14263a;box-shadow:0 15px 40px #0005}
-h1{font-size:24px;line-height:1.15;margin:8px 0 10px}p{color:#b8c9d9;font-size:14px;line-height:1.5}.picker{display:flex;align-items:center;justify-content:center;min-height:58px;margin:20px 0 12px;padding:12px;border:1px dashed #5c8eae;border-radius:12px;background:#1a3550;color:#e8f8ff;font-weight:750;text-align:center}
-input{position:absolute;width:1px;height:1px;opacity:0}.send{width:100%;min-height:48px;border:0;border-radius:11px;background:#0e7c91;color:white;font-size:15px;font-weight:800}.send:disabled{opacity:.45}.status{margin-top:14px;font-size:13px;color:#9edce5;white-space:pre-line}.files{font-size:12px;color:#c0d2df;margin-top:10px;overflow-wrap:anywhere}.fine{font-size:11px;color:#91a8bb;margin-top:20px}
-</style></head><body><main><div class="brand">ATÔMICA PRINT LAB</div><section class="panel"><div aria-hidden="true">📲</div><h1>Enviar imagens para o computador</h1><p>Selecione fotos da galeria ou tire uma fotografia. As imagens serão enviadas diretamente para o Atômica Print Lab aberto no computador.</p>
-<label class="picker" for="photos">＋ Escolher imagens ou abrir a câmera</label><input id="photos" type="file" accept="image/png,image/jpeg,image/webp" multiple>
-<button class="send" id="send" disabled>Enviar imagens</button><div class="files" id="files"></div><div class="status" id="status" role="status" aria-live="polite"></div>
-<p class="fine">Use somente uma rede Wi‑Fi confiável. Este código é temporário e expira após 30 minutos de inatividade. Limite: 50 imagens e 250 MB por sessão, até 100 MB por arquivo. Formatos aceitos: PNG, JPG e WEBP.</p></section></main>
+:root{color-scheme:dark;font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#f6f8ff;background:#10131d}
+*{box-sizing:border-box}body{margin:0;padding:16px 16px max(28px,env(safe-area-inset-bottom));min-height:100vh;background:radial-gradient(ellipse at 10% 5%,#123550,transparent 52%),radial-gradient(ellipse at 98% 65%,#36162c,transparent 50%)}
+main{max-width:480px;margin:auto}header{text-align:center;padding:4px 0 20px}header img{width:min(61%,226px);height:auto;display:block;margin:auto}
+section{background:#151e2ef5;border:1px solid #334459;border-radius:22px;padding:clamp(16px,5vw,26px);box-shadow:0 16px 40px #0003;overflow:hidden;position:relative}
+section:before{content:"";position:absolute;inset:0 0 auto;height:4px;background:linear-gradient(90deg,#01c1ee 33%,#ef1679 33% 67%,#ffd526 67%)}
+h1{font-size:clamp(21px,6vw,27px);letter-spacing:-.03em;margin:4px 0 8px}p{font-size:14px;line-height:1.5;margin:0;color:#c2cfdf}
+.picker{position:relative;margin:20px 0 14px;padding:20px 8px;display:grid;justify-items:center;gap:6px;border:1.5px dashed #48bedf;background:#0c293d;border-radius:15px;color:#ecfbff;font-weight:700;text-align:center;cursor:pointer}
+.picker:focus-within,button:focus-visible{outline:3px solid #ffdc30;outline-offset:3px}.picker:active{background:#16405c}svg{color:#57dcff}small{font-size:12px;font-weight:500;color:#a9bfd1}
+input{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
+button{border:0;width:100%;min-height:50px;border-radius:13px;background:linear-gradient(110deg,#ee1577,#c50c5d);font:700 16px system-ui;color:white;cursor:pointer}
+button:disabled{background:#2c3a50;color:#afbed1;cursor:default}
+#files{display:flex;align-items:center;gap:7px;overflow:hidden}#files:not(:empty){margin-bottom:12px}#files img{width:clamp(36px,11vw,52px);aspect-ratio:1;object-fit:contain;background:#fff;border-radius:9px}#files span{font-size:13px;color:#bac9dc}
+#status{font-size:14px;line-height:1.5;overflow-wrap:anywhere;color:#91e6fc}#status:not(:empty){margin-top:13px}progress{width:100%;accent-color:#2ed5ee;height:9px;margin-top:14px}
+details{margin-top:17px;color:#adbed0;font-size:13px;line-height:1.55}summary{cursor:pointer;font-weight:600}details p{margin:8px 0;font-size:13px}footer{font-size:12px;line-height:1.6;text-align:center;padding:16px;color:#abc1d1}
+</style></head><body><main><header>__BRAND__</header><section>
+<h1>Enviar artes para o Pool</h1><p>Escolha imagens da galeria ou tire uma foto para usar no computador.</p>
+<label class="picker"><svg aria-hidden="true" width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.5"/><path d="m4 18 5-4 3 2 4-5 5 5"/></svg>Escolher imagens<small>PNG · JPG · WEBP</small>
+<input id="photos" type="file" accept="image/png,image/jpeg,image/webp" multiple></label>
+<div id="files"></div><button id="send" disabled>Enviar imagens</button>
+<progress id="meter" value="0" max="1" hidden aria-label="Progresso do envio"></progress>
+<div id="status" role="status" aria-live="polite"></div>
+<details><summary>Limites de envio e conexão</summary><p>Até 50 imagens e 250 MB por sessão, com até 100 MB por arquivo. O QR Code expira após 30 minutos de inatividade.</p><p>Use uma rede Wi-Fi confiável e mantenha o aplicativo aberto no computador.</p></details></section>
+<footer>Atômica Print Lab · Envio pela rede local</footer></main>
 <script>
 const token = __TOKEN__;
 const input = document.getElementById('photos');
@@ -293,11 +324,32 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const keepAlive = () => fetch(`/api/ping/${token}`, {cache:'no-store'}).catch(() => {});
 setInterval(keepAlive, 3 * 60 * 1000);
 
+const meter = document.getElementById('meter');
+const previews=[];
+function refreshFiles(){
+  filesLabel.replaceChildren();
+  previews.splice(0).forEach(url=>URL.revokeObjectURL(url));
+  for(const file of pendingFiles.slice(0,4)){
+    const thumb=document.createElement('img');
+    thumb.alt=file.name;
+    thumb.src=URL.createObjectURL(file);
+    previews.push(thumb.src);
+    filesLabel.append(thumb);
+  }
+  if(pendingFiles.length>4){
+    const extra=document.createElement('span');
+    extra.textContent='+'+(pendingFiles.length-4);
+    filesLabel.append(extra);
+  }
+}
 input.addEventListener('change', () => {
   pendingFiles = [...input.files];
-  button.disabled = pendingFiles.length === 0;
-  filesLabel.textContent = pendingFiles.map(f => `${f.name} · ${(f.size/1048576).toFixed(1)} MB`).join('\\n');
-  status.textContent = pendingFiles.length ? `${pendingFiles.length} imagem(ns) selecionada(s).` : '';
+  meter.hidden=true;
+  refreshFiles();
+  const n=pendingFiles.length;
+  button.disabled=!n;
+  button.textContent=n===1?'Enviar 1 imagem':n?'Enviar '+n+' imagens':'Enviar imagens';
+  status.textContent=n?(pendingFiles.reduce((sum,f)=>sum+f.size,0)/1048576).toLocaleString('pt-BR',{maximumFractionDigits:1})+' MB selecionados':'';
 });
 
 function uploadOne(file, index, total, attempt) {
@@ -310,6 +362,7 @@ function uploadOne(file, index, total, attempt) {
     xhr.setRequestHeader('X-Upload-Id', uploadIdFor(file));
     xhr.upload.addEventListener('progress', event => {
       if (event.lengthComputable) {
+        meter.value=(index-1+event.loaded/event.total)/total;
         const pct = Math.round(event.loaded / event.total * 100);
         status.textContent = `Enviando ${index} de ${total} · ${file.name} · ${pct}%` + (attempt ? ` · tentativa ${attempt + 1}` : '');
       }
@@ -347,7 +400,10 @@ async function uploadWithRetry(file, index, total) {
 button.addEventListener('click', async () => {
   const files = [...pendingFiles];
   if (!files.length) return;
-  button.disabled = true;
+  button.disabled = input.disabled = true;
+  button.textContent='Enviando…';
+  meter.hidden=false;
+  meter.value=0;
   const failed = [];
   let sent = 0;
   for (let index = 0; index < files.length; index++) {
@@ -361,15 +417,17 @@ button.addEventListener('click', async () => {
     }
   }
   pendingFiles = failed;
-  if (!failed.length) {
-    status.textContent = `${sent} de ${files.length} imagem(ns) enviada(s) com sucesso. Pode voltar ao Atômica Print Lab.`;
-    input.value = '';
-    filesLabel.textContent = '';
+  input.disabled=false;
+  refreshFiles();
+  meter.hidden=!!failed.length;
+  if(!failed.length) {
+    meter.value=1;
+    status.textContent=(sent===1?'Imagem enviada!':sent+' imagens enviadas!')+' Confira o Pool no computador.';
+    input.value='';
   } else {
-    status.textContent = `${sent} de ${files.length} imagem(ns) enviada(s). ${failed.length} falharam; toque novamente para reenviar somente as pendentes.`;
-    filesLabel.textContent = failed.map(f => `${f.name} · ${(f.size/1048576).toFixed(1)} MB`).join('\\n');
+    status.textContent=sent+' de '+files.length+' enviadas. '+failed.length+' pendente(s).';
   }
-  button.textContent = failed.length ? 'Tentar novamente as pendentes' : 'Enviar imagens';
-  button.disabled = failed.length === 0;
+  button.textContent=failed.length?'Reenviar pendentes':'Enviar imagens';
+  button.disabled=!failed.length;
 });
-</script></body></html>""".replace("__TOKEN__", token_json)
+</script></body></html>""".replace("__BRAND__", _mobile_brand()).replace("__TOKEN__", token_json)
