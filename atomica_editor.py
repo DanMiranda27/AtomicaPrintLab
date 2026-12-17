@@ -2508,7 +2508,7 @@ def _apply_pending_atomica_project_restore() -> None:
         for key in list(st.session_state.keys()):
             if key in exact_keys or any(str(key).startswith(prefix) for prefix in prefixes):
                 st.session_state.pop(key, None)
-    st.session_state.pop("artwork_pool_ui", None)
+    st.session_state.pop(_pool_key(), None)
     st.session_state["format_label"] = "Quadrado" if shape == "square" else "Redondo"
     st.session_state["single_size"] = size_key
     st.session_state["paper_size"] = paper
@@ -3555,7 +3555,7 @@ def _on_pool_batch_selection_change() -> None:
     if st.session_state.get("_pool_component_batch_clear_pending", False):
         st.session_state["artwork_batch_selected_ids"] = []
         return
-    result = st.session_state.get("artwork_pool_ui")
+    result = st.session_state.get(_pool_key())
     raw = _component_value(result, "selected_ids")
     if raw is None:
         raw = st.session_state.get("artwork_batch_selected_ids", [])
@@ -4455,7 +4455,7 @@ def _remove_artwork_from_pool(item_id: int | None) -> bool:
 
 def _on_pool_delete_ids_change() -> None:
     """Exclusão em lote/todas as artes, com confirmação no próprio componente."""
-    result = st.session_state.get("artwork_pool_ui")
+    result = st.session_state.get(_pool_key())
     payload = _component_value(result, "delete_ids")
     nonce = 0
     if isinstance(payload, dict):
@@ -4475,7 +4475,7 @@ def _on_pool_delete_ids_change() -> None:
 
 def _on_pool_remove_art_change() -> None:
     """Processa a ação de exclusão no callback, antes do rerun principal."""
-    result = st.session_state.get("artwork_pool_ui")
+    result = st.session_state.get(_pool_key())
     remove_id = _component_value(result, "remove_id")
     _remove_artwork_from_pool(remove_id)
 
@@ -5012,7 +5012,7 @@ def _commit_artwork_editor_state(item_id: int) -> None:
 def _on_pool_selected_art_change() -> None:
     """Só troca o foco em resposta a um clique explícito na miniatura."""
     try:
-        target = int(_component_value(st.session_state.get("artwork_pool_ui"), "focus_art"))
+        target = int(_component_value(st.session_state.get(_pool_key()), "focus_art"))
     except (TypeError, ValueError):
         return
     previous = st.session_state.get("artwork_selected_id")
@@ -6583,7 +6583,7 @@ def get_artwork_pool_component():
           Atômica Print Lab
         </div>
         <h2 id="pool-confirm-title"></h2>
-        <p id="pool-confirm-note">Esta ação não pode ser desfeita.</p>
+        <p id="pool-confirm-note">As artes selecionadas serão removidas do Pool.</p>
         <div class="pool-confirm-actions">
           <button type="button" class="pool-cancel" autofocus>Cancelar</button>
           <button type="button" class="pool-accept">Excluir</button>
@@ -8659,12 +8659,330 @@ def _static_sidebar_logo():
     brand.render_sidebar_logo()
 
 
+
+def _pool_key():
+    return "artwork_pool_ui" + str(st.session_state.get("_pool_generation", ""))
+
+
+def _copy_pool(items):
+    # Os bytes e as miniaturas são imutáveis. Não duplique imagens por gesto.
+    from copy import deepcopy
+    return [dict(item, edit=deepcopy(item["edit"])) for item in items]
+
+
+def _history_signature(items):
+    ignored = {"transform_revision", "event_seq", "custom_background_revision",
+               "background_upload_revision", "background_image_bytes"}
+    return [(item["id"], item["qty"], item["image_digest"],
+             {k: v for k, v in item["edit"].items() if k not in ignored and not k.startswith("_")})
+            for item in items]
+
+
+def _remember(spec):
+    s = st.session_state
+    items = s["artwork_items"]
+    profile = _button_scale_profile(spec)
+    h = s.setdefault("_edits", {})
+    sig = _history_signature(items)
+    if h.get("profile") != profile:
+        h.clear()
+        h.update(profile=profile, past=[], future=[])
+    elif not h.pop("moving", False) and sig != h["signature"]:
+        h["past"].append(h["current"])
+        del h["past"][:-25]
+        h["future"].clear()
+    if sig != h.get("signature") or "current" not in h:
+        h["current"] = _copy_pool(items), s.get("artwork_selected_id")
+        h["signature"] = sig
+    else:
+        h["current"] = h["current"][0], s.get("artwork_selected_id")
+    return h
+
+
+def _step_history(direction):
+    s = st.session_state
+    h = s.get("_edits", {})
+    if direction not in ("past", "future") or not h.get(direction):
+        return
+    h["future" if direction == "past" else "past"].append(h["current"])
+    items, focus = h[direction].pop()
+    h["moving"] = True
+    h.pop("signature", None)
+    for key in list(s):
+        if re.match(r"^(_?artwork_(color_picker_)?\d+_|pool_(qty_input|batch_select|select)_\d+$)", key):
+            s.pop(key, None)
+    s["_pool_generation"] = s.get("_pool_generation", 0) + 1
+    s["_batch_editor_epoch"] = s.get("_batch_editor_epoch", 0) + 1
+    s["artwork_items"] = _copy_pool(items)
+    s["artwork_selected_id"] = focus
+    s["artwork_batch_selected_ids"] = []
+    s["artwork_upload_revision"] += 1
+    s["_artwork_upload_processed_signatures"] = []
+    s.pop("_editor_navigation_target", None)
+    for job in s.pop("_sheet_frames", {}).values():
+        job.cancel()
+
+
+@st.cache_resource(show_spinner=False)
+def _history_keys():
+    return st.components.v2.component("atomica_edit_shortcuts", html="<span></span>", js=r"""
+    export default function({data,setTriggerValue}) {
+      function key(e) {
+        if (!(e.ctrlKey || e.metaKey) || e.altKey || e.isComposing || e.defaultPrevented) return;
+        if (e.composedPath().some(n=>n.isContentEditable || n.matches?.('textarea,select,input:not([type=range]),[role=textbox]'))
+            || document.querySelector('dialog[open],[role=dialog]')) return;
+        const k=e.key.toLowerCase();
+        if(k!=='z' && k!=='y') return;
+        const action=k==='y'||e.shiftKey?'future':'past';
+        e.preventDefault();
+        if(data[action] && !e.repeat) setTriggerValue('move',action);
+      }
+      document.addEventListener('keydown',key);
+      return ()=>document.removeEventListener('keydown',key);
+    }""")
+
+
+def _key_move():
+    _step_history(_component_value(st.session_state.get("edit_keys"), "move"))
+
+
+def _recovery_path():
+    import os, sys
+    home = os.environ.get("LOCALAPPDATA")
+    if home and (Path(sys.executable).parent.parent / "AtomicaPrintLab.exe").is_file():
+        return Path(home) / "AtomicaPrintLab" / "rascunho.sqlite3"
+
+
+def _open_draft(path):
+    import sqlite3
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path, timeout=2)
+    db.execute("CREATE TABLE IF NOT EXISTS assets (digest TEXT PRIMARY KEY, data BLOB)")
+    db.execute("CREATE TABLE IF NOT EXISTS draft (id INTEGER PRIMARY KEY, version TEXT, body TEXT)")
+    return db
+
+
+def _write_draft(path, items, settings, name, version):
+    from contextlib import closing
+    from uuid import uuid4
+    rows, assets = [], {}
+    for item in items:
+        edit = dict(item["edit"])
+        background = edit.pop("background_image_bytes", None)
+        if background:
+            digest = edit.get("background_image_digest") or hashlib.sha256(background).hexdigest()
+            edit["background_image_digest"] = digest
+            assets[digest] = background
+        for key in ("image", "original_image"):
+            assets[item[key+"_digest"]] = item[key]
+        rows.append(dict(id=item["id"], name=item["name"], qty=item["qty"], edit=_json_safe(edit),
+                         image_digest=item["image_digest"], original_image_digest=item["original_image_digest"],
+                         processed=item.get("_processed_image_signature"), has_bg=bool(background)))
+    body = json.dumps(dict(items=rows, settings=settings, project_name=name), ensure_ascii=False)
+    with closing(_open_draft(path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        old = db.execute("SELECT version FROM draft").fetchone()
+        if (old[0] if old else None) != version:
+            raise RuntimeError("Outra janela atualizou o rascunho.")
+        known = {row[0] for row in db.execute("SELECT digest FROM assets")}
+        db.executemany("INSERT INTO assets VALUES (?,?)", ((k, assets[k]) for k in assets.keys()-known))
+        db.executemany("DELETE FROM assets WHERE digest=?", ((k,) for k in known-assets.keys()))
+        new = uuid4().hex
+        db.execute("INSERT OR REPLACE INTO draft VALUES (1,?,?)", (new, body))
+    return new
+
+
+def _read_draft(path, load=False):
+    from contextlib import closing
+    with closing(_open_draft(path)) as db:
+        db.execute("BEGIN")
+        record = db.execute("SELECT version,body FROM draft").fetchone()
+        if not record:
+            return None, None
+        version, body = record
+        project = json.loads(body)
+        if load:
+            cache = {}
+            def asset(key):
+                if key not in cache:
+                    result = db.execute("SELECT data FROM assets WHERE digest=?", (key,)).fetchone()
+                    if not result or hashlib.sha256(result[0]).hexdigest() != key:
+                        raise ValueError("Imagem incompleta")
+                    cache[key] = result[0]
+                return cache[key]
+            for item in project["items"]:
+                for key in ("image", "original_image"):
+                    item[key] = asset(item[key+"_digest"])
+                item["_processed_image_signature"] = item.pop("processed")
+                if item.pop("has_bg"):
+                    edit = item["edit"]
+                    edit["background_image_bytes"] = asset(edit["background_image_digest"])
+        return version, project
+
+
+def _offer_recovery():
+    path = _recovery_path()
+    s = st.session_state
+    if not path or "_draft_version" in s:
+        return
+    try:
+        version, draft = _read_draft(path) if path.exists() else (None, None)
+        if draft and draft["items"] and not s["artwork_items"]:
+            s["_offered_version"] = version
+            with st.container(border=True):
+                st.markdown("**Continuar o último projeto?**")
+                st.text(f"{draft['project_name']} · {len(draft['items'])} arte(s)")
+                st.caption("Um novo projeto substituirá este rascunho local.")
+                yes, no = st.columns(2)
+                if yes.button("Recuperar projeto", type="primary"):
+                    version, restored = _read_draft(path, True)
+                    if restored and restored["items"]:
+                        s["_draft_version"] = version
+                        s["_pending_atomica_project_restore"] = restored
+                    st.rerun()
+                if no.button("Começar novo"):
+                    s["_draft_version"] = version
+                    st.rerun()
+            return
+        s["_draft_version"] = s.pop("_offered_version", version)
+    except Exception:
+        st.warning("Não foi possível abrir o rascunho local. Salve o projeto em .atp.")
+
+
+def _autosave(settings, h):
+    path = _recovery_path()
+    s = st.session_state
+    if not path:
+        return
+    items = s["artwork_items"]
+    if items and "_draft_version" not in s and "_offered_version" in s:
+        s["_draft_version"] = s.pop("_offered_version")
+    if "_draft_version" not in s:
+        return
+    if not items and "_draft_last" not in s:
+        return
+    name = s["atp_project_name"]
+    marker = (h["signature"], {k:v for k,v in settings.items() if k != "selected_id"}, name)
+    if s.get("_draft_last") != marker:
+        try:
+            s["_draft_version"] = _write_draft(path, items, settings, name, s["_draft_version"])
+            s["_draft_last"] = marker
+        except Exception:
+            st.warning("Não foi possível atualizar o rascunho local. Salve uma cópia em .atp.")
+            return
+    if items:
+        st.caption("✓ Rascunho salvo automaticamente neste computador")
+
+
+@st.cache_resource(show_spinner=False)
+def _model_view():
+    return st.components.v2.component("atomica_button_model", html="""
+    <div class="model"><canvas width="880" height="780" tabindex="0" aria-label="Botton 3D. Use as setas para girar."></canvas>
+    <div><button>Frente</button><button>Inclinado</button><button>Lateral</button></div></div>""",
+    css="""
+    .model {background:radial-gradient(ellipse at 50% 40%,#34495f,#101926 75%);border-radius:22px;text-align:center;padding:8px 0 16px}
+    .model canvas {display:block;width:min(100%,54vh);margin:auto;touch-action:none;cursor:grab;filter:drop-shadow(0 17px 14px #0007)}
+    .model canvas:active {cursor:grabbing}
+    .model button {color:white;font:600 14px system-ui;background:#ffffff10;padding:7px 14px;border:1px solid #ffffff40;border-radius:24px;margin:3px;cursor:pointer}
+    .model button:hover,.model button:focus-visible {background:#00789d}
+    """,js=r"""
+    export default function({parentElement,data}){
+      const root=parentElement.querySelector('.model'), canvas=root.querySelector('canvas');
+      const gl=canvas.getContext('webgl',{antialias:true,alpha:true,preserveDrawingBuffer:true});
+      function fallback(){
+        const img=new Image();img.src=data.image;
+        img.style.cssText='width:72%;margin:20px;border-radius:'+(data.square?'6%':'50%');
+        root.replaceChildren(img,document.createElement('br'),'Visualização plana · 3D indisponível neste dispositivo');
+      }
+      if(!gl){fallback();return}
+      const program=gl.createProgram();
+      function shader(type,source){
+        const s=gl.createShader(type);gl.shaderSource(s,source);gl.compileShader(s);
+        gl.attachShader(program,s);gl.deleteShader(s);
+      }
+      shader(gl.VERTEX_SHADER,'attribute vec3 p,n;attribute vec2 uv;uniform vec2 tilt;varying vec3 norm;varying vec2 tex;void main(){vec2 c=cos(tilt),s=sin(tilt);mat3 r=mat3(c.x,0.,-s.x,0.,1.,0.,s.x,0.,c.x)*mat3(1.,0.,0.,0.,c.y,s.y,0.,-s.y,c.y);vec3 v=r*p;norm=r*n;tex=uv;gl_Position=vec4(v.x*.71,v.y*.80,-v.z*.45,1.-v.z*.12);}');
+      shader(gl.FRAGMENT_SHADER,'precision mediump float;varying vec3 norm;varying vec2 tex;uniform sampler2D art;void main(){vec3 n=normalize(norm);vec3 rgb=texture2D(art,tex).rgb;vec3 l=normalize(vec3(-.45,.65,1.));float shine=pow(max(dot(n,normalize(l+vec3(0.,0.,1.))),0.),75.);float rim=pow(1.-clamp(n.z,0.,1.),4.);gl_FragColor=vec4(rgb*(.62+.44*max(0.,dot(n,l)))+vec3(.25*shine+.14*rim),1.);}');
+      gl.linkProgram(program);
+      if(!gl.getProgramParameter(program,gl.LINK_STATUS)){fallback();return}
+      gl.useProgram(program);gl.enable(gl.DEPTH_TEST);
+      const vertices=[],indices=[],N=160;
+      function ring(radius,z,angle,t){
+        const start=vertices.length/8;
+        for(let j=0;j<=N;j++){
+          const a=j*2*Math.PI/N,x=Math.cos(a),y=Math.sin(a),power=data.square?20:2;
+          const d=Math.pow(Math.pow(Math.abs(x),power)+Math.pow(Math.abs(y),power),-1/power);
+          const u=x*d,v=y*d,normal=Math.atan2(v**(power-1),u**(power-1));
+          vertices.push(radius*u,radius*v,z,Math.cos(normal)*Math.sin(angle),Math.sin(normal)*Math.sin(angle),Math.cos(angle),.5+.5*t*u,.5-.5*t*v);
+          const k=start+j;
+          if(start && j<N)indices.push(k-N-1,k-N,k,k,k-N,k+1);
+        }
+      }
+      for(let i=0;i<=26;i++){const r=i/26;ring(.95*r,.055*(1-r*r),Math.atan(.116*r),data.face*r)}
+      for(let i=1;i<=24;i++){
+        const a=i*Math.PI/36;
+        ring(.95+.05*Math.sin(a),.05*(Math.cos(a)-1),a+.11,data.face+(1-data.face)*i/32);
+      }
+      ring(.975,-.117,1.86,1);
+      const vb=gl.createBuffer(),ib=gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER,vb);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(vertices),gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ib);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(indices),gl.STATIC_DRAW);
+      for(const [name,count,offset] of [['p',3,0],['n',3,12],['uv',2,24]]){
+        const loc=gl.getAttribLocation(program,name);
+        gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,count,gl.FLOAT,false,32,offset);
+      }
+      const tex=gl.createTexture(),tilt=gl.getUniformLocation(program,'tilt');
+      let x=-.28,y=-.19,drag=null,ready=false;
+      function draw(){
+        if(!ready)return;
+        const limit=v=>Math.max(-1.32,Math.min(1.32,v));
+        x=limit(x);y=limit(y);
+        gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.uniform2f(tilt,x,y);
+        gl.drawElements(gl.TRIANGLES,indices.length,gl.UNSIGNED_SHORT,0);
+      }
+      const img=new Image();
+      img.onload=()=>{
+        gl.bindTexture(gl.TEXTURE_2D,tex);
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,img);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+        for(const k of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,k,gl.CLAMP_TO_EDGE);
+        ready=true;draw();
+      };
+      img.src=data.image;
+      root.querySelectorAll('button').forEach((b,i)=>b.onclick=()=>{x=[0,.48,1.28][i];y=[0,.26,0][i];draw()});
+      canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY,x,y]};
+      canvas.onpointermove=e=>{if(drag){x=drag[2]+(e.clientX-drag[0])*.009;y=drag[3]+(e.clientY-drag[1])*.009;draw()}};
+      canvas.onlostpointercapture=()=>drag=null;
+      canvas.onkeydown=e=>{if(e.key.startsWith('Arrow')){e.preventDefault();x+=.1*((e.key==='ArrowRight')-(e.key==='ArrowLeft'));y+=.1*((e.key==='ArrowDown')-(e.key==='ArrowUp'));draw()}};
+      return ()=>{img.onload=null;gl.deleteTexture(tex);gl.deleteBuffer(vb);gl.deleteBuffer(ib);gl.deleteProgram(program)};
+    }""")
+
+
+@st.dialog("Simulação 3D")
+def _show_model(spec, item, bg, mode, fill, blur, zoom, x, y, custom):
+    image = render_artwork(spec, load_image_preview(item["image_digest"], item["image"]),
+        ppm=1024/spec.cut, zoom=zoom, off_x=x, off_y=y, bg=bg, fit_mode=mode,
+        background_mode=fill, blur_mm=blur, clip_cut=False,
+        background_image=load_image(custom) if custom else None)
+    width = round(image.width * min(spec.fold/spec.cut, 1))
+    edge = (image.width-width)//2
+    image = image.crop((edge, edge, edge+width, edge+width))
+    buf = io.BytesIO()
+    image.convert("RGB").resize((1024, 1024), Image.Resampling.LANCZOS).save(buf, "PNG")
+    _model_view()(data={"image":"data:image/png;base64,"+base64.b64encode(buf.getvalue()).decode(),
+                        "face":min(1, spec.art/spec.fold), "square":spec.shape=="square"},
+                  key="button_model")
+    st.caption(f"{spec.size:g} mm · Arraste para girar. A curvatura e o brilho são aproximados.")
+
 def main():
     st.set_page_config(
         page_title=brand.APP_TITLE,
         page_icon=brand.icon_image(),
         layout="wide",
     )
+    if st.session_state.get("_pending_atomica_project_restore"):
+        st.session_state.pop("_edits", None)
+        st.session_state["_batch_editor_epoch"] = st.session_state.get("_batch_editor_epoch", 0) + 1
     _apply_pending_atomica_project_restore()
     brand.apply_theme()
     st.markdown(
@@ -9176,6 +9494,7 @@ def main():
 
     # ---------------- Pool de artes ----------------
     brand.section_title(None, "ARTES DA IMPRESSÃO", brand.CYAN)
+    _offer_recovery()
     _drop_surface()(key="atomica_drop_zone", height=1, data={})
     st.caption("Arraste e solte os arquivos em qualquer lugar da tela ou use **Adicionar imagens**.")
     upload_revision = st.session_state["artwork_upload_revision"]
@@ -9417,7 +9736,7 @@ def main():
             ensure_artwork_edit_state(artwork_entry, spec, sync_session=False)
             _sync_processed_artwork(artwork_entry)
 
-        saved_pool_state = st.session_state.get("artwork_pool_ui")
+        saved_pool_state = st.session_state.get(_pool_key())
         skip_saved_quantities = bool(st.session_state.pop("_skip_saved_pool_quantities_once", False))
         if saved_pool_state is not None:
             current = st.session_state["artwork_items"]
@@ -9531,7 +9850,7 @@ def main():
                     "order": pool_order, "quantities": pool_quantities,
                     "selected_ids": [str(value) for value in st.session_state.get("artwork_batch_selected_ids", [])],
                 },
-                key="artwork_pool_ui",
+                key=_pool_key(),
                 on_order_change=lambda: None,
                 on_quantities_change=lambda: None,
                 on_focus_art_change=_on_pool_selected_art_change,
@@ -9618,7 +9937,7 @@ def main():
             if pending_delete_ids is not None:
                 count = len(pending_delete_ids)
                 target = "a arte" if count == 1 else f"as {count} artes"
-                st.warning(f"Excluir {target} do Pool? Esta ação não pode ser desfeita.")
+                st.warning(f"Excluir {target} do Pool? As artes selecionadas serão removidas do Pool.")
                 confirm_cols = st.columns(2)
                 confirm_cols[0].button(
                     "Confirmar exclusão", key="pool_fallback_confirm_delete",
@@ -10614,6 +10933,17 @@ def main():
                 else:
                     st.info("Selecione uma miniatura no pool para abrir a arte no editor com as guias.")
 
+                history = _remember(spec)
+                undo, redo, view = st.columns(3, gap="small")
+                undo.button("↶ Desfazer", key="undo_edit", help="Ctrl+Z", disabled=not history["past"],
+                            on_click=_step_history, args=("past",), use_container_width=True)
+                redo.button("↷ Refazer", key="redo_edit", help="Ctrl+Y ou Ctrl+Shift+Z", disabled=not history["future"],
+                            on_click=_step_history, args=("future",), use_container_width=True)
+                if view.button("Ver em 3D", key="model_edit", disabled=selected_item is None, use_container_width=True):
+                    _show_model(spec, selected_item, bg, fit_mode, background_mode, blur_mm, zoom, off_x, off_y,
+                                custom_background_bytes if has_custom_background else None)
+                _history_keys()(key="edit_keys", height=1, on_move_change=_key_move,
+                                data={key:bool(history[key]) for key in ("past","future")})
                 render_guide_legend()
 
                 # Exportação PNG sob demanda: não renderiza centenas de milhares de
@@ -10769,6 +11099,7 @@ def main():
 
         with st.container(border=True):
             brand.section_title(None, "SALVAR PROJETO", brand.CYAN)
+            _autosave(project_settings, history)
             st.caption(
                 "Salve um arquivo .atp para continuar editando depois. Ele preserva o Pool, "
                 "as imagens originais, os fundos, as configurações e uma capa da primeira página."
