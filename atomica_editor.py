@@ -1404,8 +1404,8 @@ _FILL_MODES = {"Cor sólida": "color", "Imagem desfocada": "blur",
                "Espelhamento": "mirror", "Degradê inteligente": "gradient"}
 
 
-def _cover_circle_fringe(layer, radius):
-    """Completa apenas a franja alfa de um círculo alinhado à guia."""
+def _cover_circle_fringe(layer, radius, solid=None):
+    """Completa a franja alfa e corrige halos opacos em fundos uniformes."""
     import numpy as np
 
     n = layer.width
@@ -1434,6 +1434,44 @@ def _cover_circle_fringe(layer, radius):
     for row in range(0, n, 96):
         block = result[row:row+96]
         d2 = axis[None,:]**2 + axis[row:row+96,None]**2
+        # PNGs reamostrados podem ter um halo já gravado em pixels opacos.
+        # Confira o fundo no mesmo raio, sem deslocar a imagem nem misturar
+        # setores vizinhos. Preserve contrastes fortes e detalhes internos.
+        rim = max(2., radius*.013)
+        if radius >= 40:
+            width = rim*4 if solid is not None else rim
+            yy, xx = np.where((d2 >= (radius-width)**2) & (d2 <= (radius+2)**2))
+            if xx.size:
+                rr = np.sqrt(d2[yy, xx])
+                def probe(depth):
+                    f = (radius-depth)/rr
+                    return source[(c+axis[row+yy]*f).astype(int), (c+axis[xx]*f).astype(int)].astype(np.int16)
+                p = probe(rim+1)
+                q = probe(rim*1.5+1)
+                v = probe(rim*2+1)
+                current = block[yy, xx].astype(np.int16)
+                stable = (np.minimum(np.minimum(p[:,3],q[:,3]),v[:,3]) >= 250)
+                stable &= np.maximum(abs(p-q),abs(q-v))[:,:3].max(axis=1) <= 10
+                rgb = (p[:,:3]+q[:,:3]+v[:,:3]+1)//3
+                inside = rr < radius-rim
+                if solid is not None:
+                    close = abs(rgb-solid).max(axis=1) <= 40
+                    weight = np.clip((rr-radius+width)/(width-rim),0,1)
+                    weight = weight*weight*(3-2*weight)
+                    rgb[close] = np.rint(rgb[close]+(solid-rgb[close])*weight[close,None])
+                    stable &= ~inside | (close & (abs(current[:,:3]-p[:,:3]).max(axis=1)<=10))
+                use = stable & ((abs(current[:,:3]-rgb).max(axis=1) <= 48) |
+                                (current[:,3] < 220) | (~inside & (current[:,:3].min(axis=1) >= 246)))
+                if solid is not None:
+                    # A terceira amostra pode tocar uma letra ou ilustração.
+                    # Na franja, aceite a cor sólida se o vizinho já coincide.
+                    match = (~inside & (p[:,3] >= 250) &
+                             (abs(p[:,:3]-solid).max(axis=1) <= 10) &
+                             (abs(current[:,:3]-solid).max(axis=1) <= 40))
+                    rgb[match] = solid
+                    use |= match
+                block[yy[use],xx[use],:3] = rgb[use]
+                block[yy[use],xx[use],3] = 255
         iy, ix = np.where((d2 >= (radius-band)**2) & (d2 <= (radius+2)**2)
                           & (block[:,:,3] < 255))
         if not ix.size:
@@ -1604,7 +1642,9 @@ def render_artwork(
                 center,
             )
         if spec.shape == "circle":
-            _cover_circle_fringe(foreground, (spec.art if effective_fit_mode == "art" else spec.cut)*ppm/2)
+            solid = (ImageColor.getrgb(bg)[:3] if effective_fit_mode == "art"
+                     and background_mode == "color" and background_image is None else None)
+            _cover_circle_fringe(foreground, (spec.art if effective_fit_mode == "art" else spec.cut)*ppm/2, solid)
         extend = background_image is None and background_mode in {"mirror", "gradient"}
         if not extend and (effective_fit_mode == "art" or background_image is not None):
             visible_diameter = spec.art if (effective_fit_mode == "art" or background_image is not None) else spec.cut
@@ -5396,6 +5436,13 @@ def get_image_editor_component():
           const size=(fit?Math.max(rect.w,rect.h):Math.min(rect.w,rect.h));
           if (Math.abs(size/(fit?circle.circle:circle.cut)-2*r)>1 ||
               Math.abs(rect.cx-circle.x*rect.w-c)>1 || Math.abs(rect.cy+circle.y*rect.h-c)>1) return;
+          const solid=fit && cfg.background_mode==='color' && !instance.customBackgroundReady;
+          const key=[instance.token,view.ppm,rect.x,rect.y,rect.w,rect.h,fit,solid,cfg.bg].join('|');
+          const layer=instance.rimCanvas || (instance.rimCanvas=document.createElement('canvas'));
+          if (layer.key===key && layer.img===source.src) { g.drawImage(layer,0,0); return true; }
+          layer.width=layer.height=side;
+          const target=g;
+          g=layer.getContext('2d',{willReadFrequently:true});
           // Só a franja transparente recebe uma camada de apoio.
           const band=Math.max(3,r*.02), f=1+(band+1)/r;
           g.save();
@@ -5406,11 +5453,48 @@ def get_image_editor_component():
           g.clip('evenodd');
           g.drawImage(source,c+(rect.x-c)*f,c+(rect.y-c)*f,rect.w*f,rect.h*f);
           g.restore();
+          g.drawImage(source,rect.x,rect.y,rect.w,rect.h);
+          const image=g.getImageData(0,0,side,side), dest=image.data, input=dest.slice();
+          const rim=Math.max(2,r*.013), width=solid?rim*4:rim;
+          const bg=(cfg.bg||'#FFFFFF').slice(1).match(/../g).map(v=>parseInt(v,16));
+          const diff=(a,b)=>Math.max(...a.map((v,i)=>Math.abs(v-b[i])));
+          for(let row=0;row<side;row++) {
+            const y=row+.5-c;
+            if(Math.abs(y)>r+2) continue;
+            for(let col=0;col<side;col++) {
+              const x=col+.5-c, d2=x*x+y*y;
+              if(d2<(r-width)**2 || d2>(r+2)**2) continue;
+              const d=Math.sqrt(d2), pos=4*(row*side+col);
+              const sample=depth=>{
+                const f=(r-depth)/d;
+                const k=4*(Math.floor(c+y*f)*side+Math.floor(c+x*f));
+                return input[k+3]>=250?[input[k],input[k+1],input[k+2]]:null;
+              };
+              const p=sample(rim+1), q=sample(rim*1.5+1), v=sample(2*rim+1);
+              const cur=[input[pos],input[pos+1],input[pos+2]];
+              if(solid && d>=r-rim && p && diff(p,bg)<=10 && diff(cur,bg)<=40) {
+                dest.set(bg,pos); dest[pos+3]=255; continue;
+              }
+              if(!p||!q||!v||diff(p,q)>10||diff(q,v)>10) continue;
+              const rgb=p.map((a,i)=>Math.round((a+q[i]+v[i])/3));
+              const close=solid && diff(rgb,bg)<=40;
+              if(d<r-rim && (!close||diff(cur,p)>10)) continue;
+              if(close) {
+                const t=Math.min(1,Math.max(0,(d-r+width)/(width-rim)));
+                for(let j=0;j<3;j++) rgb[j]+= (bg[j]-rgb[j])*t*t*(3-2*t);
+              }
+              if(diff(cur,rgb)>48 && input[pos+3]>=220 && Math.min(...cur)<246) continue;
+              dest.set(rgb,pos); dest[pos+3]=255;
+            }
+          }
+          g.putImageData(image,0,0);
+          layer.key=key;layer.img=source.src;
+          target.drawImage(layer,0,0);
+          return true;
         }
         function drawImagePlaced(view, fit, sourceImage=instance.image, transform=instance.state) {
           const rect = getRect(view, fit, transform, sourceImage);
-          drawFringe(ctx,view,rect,sourceImage,fit);
-          ctx.drawImage(sourceImage, rect.x, rect.y, rect.w, rect.h);
+          if (!drawFringe(ctx,view,rect,sourceImage,fit)) ctx.drawImage(sourceImage, rect.x, rect.y, rect.w, rect.h);
           return rect;
         }
         function ensureBlurBackdrop(view) {
@@ -5585,8 +5669,7 @@ def get_image_editor_component():
             const g = layer.getContext('2d',{willReadFrequently:true});
             g.fillStyle=cfg.bg || '#FFFFFF';
             g.fillRect(0,0,side,side);
-            drawFringe(g,view,rect,instance.image,activeFitMode()==='art');
-            g.drawImage(instance.image,rect.x,rect.y,rect.w,rect.h);
+            if (!drawFringe(g,view,rect,instance.image,activeFitMode()==='art')) g.drawImage(instance.image,rect.x,rect.y,rect.w,rect.h);
             const pixels=g.getImageData(0,0,side,side);
             extendArtEdge(pixels,cfg.art*view.ppm/2,cfg.cut*view.ppm/2,cfg.shape==='square',cfg.background_mode);
             g.putImageData(pixels,0,0);
