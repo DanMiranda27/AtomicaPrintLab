@@ -1362,7 +1362,7 @@ def _shape_mask(shape: str, size: tuple[int, int], diameter_px: float) -> Image.
     return mask
 
 
-def _paste_box(layer: Image.Image, img: Image.Image, box, mm_px: float, center: float):
+def _paste_box(layer: Image.Image, img: Image.Image, box, mm_px: float, center: float, *, fringe=None):
     """Redimensiona e posiciona uma imagem em RGB ou RGBA, respeitando o canal alfa."""
     x, y, w, h = box
     resized = img.resize((max(1, round(w * mm_px)), max(1, round(h * mm_px))), Image.LANCZOS)
@@ -1378,6 +1378,20 @@ def _paste_box(layer: Image.Image, img: Image.Image, box, mm_px: float, center: 
     bottom = min(layer.height, dest_y + resized.height)
     if right <= left or bottom <= top:
         return
+    if fringe is not None:
+        # Um disco deslocado pode cruzar a guia. Trate sua borda antes do
+        # recorte, mantendo a transparência e a posição escolhidas no editor.
+        guide, color = fringe
+        bounds = resized.getchannel("A").point(lambda a: 255 if a >= 128 else 0).getbbox()
+        if bounds:
+            x0, y0, x1, y1 = bounds
+            size = max(x1-x0, y1-y0)
+            error = max(abs(dest_x+(x0+x1)/2-center), abs(dest_y+(y0+y1)/2-center),
+                        abs(size/2-guide))
+            if error > 1 and 80 <= size <= 3*guide and abs(x1-x0-y1+y0) <= 2:
+                disk = resized.crop((x0, y0, x0+size, y0+size))
+                _cover_circle_fringe(disk, size/2, color, preserve_alpha=True)
+                resized.paste(disk, (x0, y0))
     crop = resized.crop((left - dest_x, top - dest_y, right - dest_x, bottom - dest_y))
     if layer.mode == "RGBA":
         layer.alpha_composite(crop, (left, top))
@@ -1404,7 +1418,7 @@ _FILL_MODES = {"Cor sólida": "color", "Imagem desfocada": "blur",
                "Espelhamento": "mirror", "Degradê inteligente": "gradient"}
 
 
-def _cover_circle_fringe(layer, radius, solid=None):
+def _cover_circle_fringe(layer, radius, solid=None, *, preserve_alpha=False):
     """Completa a franja alfa e corrige halos opacos em fundos uniformes."""
     import numpy as np
 
@@ -1426,6 +1440,11 @@ def _cover_circle_fringe(layer, radius, solid=None):
     if radius+band < c and coverage(radius+band) > 8:
         return
 
+    if preserve_alpha:
+        # Confirme também o exterior do disco, incluindo cantos transparentes.
+        outside = [(int(c+x*(radius+band)), int(c+y*(radius+band))) for x,y in zip(u,v)]
+        if sum(0 <= x < n and 0 <= y < n and a.getpixel((x,y)) >= 128 for x,y in outside) > 8:
+            return
     source = np.asarray(layer)
     result = source.copy()
     axis = np.arange(n)+.5-c
@@ -1455,7 +1474,7 @@ def _cover_circle_fringe(layer, radius, solid=None):
                 rgb = (p[:,:3]+q[:,:3]+v[:,:3]+1)//3
                 inside = rr < radius-rim
                 if solid is not None:
-                    close = abs(rgb-solid).max(axis=1) <= 40
+                    close = abs(rgb-solid).max(axis=1) <= 10
                     weight = np.clip((rr-radius+width)/(width-rim),0,1)
                     weight = weight*weight*(3-2*weight)
                     rgb[close] = np.rint(rgb[close]+(solid-rgb[close])*weight[close,None])
@@ -1472,6 +1491,8 @@ def _cover_circle_fringe(layer, radius, solid=None):
                     use |= match
                 block[yy[use],xx[use],:3] = rgb[use]
                 block[yy[use],xx[use],3] = 255
+        if preserve_alpha:
+            continue
         iy, ix = np.where((d2 >= (radius-band)**2) & (d2 <= (radius+2)**2)
                           & (block[:,:,3] < 255))
         if not ix.size:
@@ -1487,6 +1508,8 @@ def _cover_circle_fringe(layer, radius, solid=None):
             iy, ix, r = iy[~use], ix[~use], r[~use]
             if step >= band+2:
                 break
+    if preserve_alpha:
+        result[:,:,3] = source[:,:,3]
     layer.paste(Image.fromarray(result))
 
 
@@ -1623,28 +1646,17 @@ def render_artwork(
         # Com fundo personalizado, apenas a máscara de visibilidade fica limitada
         # à guia Arte, deixando o anel Arte–Corte livre para a borda decorativa.
         effective_fit_mode = fit_mode if fit_mode in {"cut", "art"} else "cut"
-        if effective_fit_mode == "art":
-            foreground = Image.new("RGBA", (pixels, pixels), (0, 0, 0, 0))
-            _paste_box(
-                foreground,
-                source,
-                fit_image_box(source.width, source.height, spec.art, zoom, off_x, off_y),
-                ppm,
-                center,
-            )
-        else:
-            foreground = Image.new("RGBA", (pixels, pixels), (0, 0, 0, 0))
-            _paste_box(
-                foreground,
-                source,
-                image_box(source.width, source.height, spec.cut, zoom, off_x, off_y),
-                ppm,
-                center,
-            )
+        diameter = spec.art if effective_fit_mode == "art" else spec.cut
+        box_fn = fit_image_box if effective_fit_mode == "art" else image_box
+        foreground = Image.new("RGBA", (pixels, pixels), (0, 0, 0, 0))
+        solid = (ImageColor.getrgb(bg)[:3] if effective_fit_mode == "art"
+                 and background_mode == "color" and background_image is None else None)
+        radius = diameter*ppm/2
+        _paste_box(foreground, source,
+                   box_fn(source.width, source.height, diameter, zoom, off_x, off_y),
+                   ppm, center, fringe=(radius, solid) if spec.shape == "circle" else None)
         if spec.shape == "circle":
-            solid = (ImageColor.getrgb(bg)[:3] if effective_fit_mode == "art"
-                     and background_mode == "color" and background_image is None else None)
-            _cover_circle_fringe(foreground, (spec.art if effective_fit_mode == "art" else spec.cut)*ppm/2, solid)
+            _cover_circle_fringe(foreground, radius, solid)
         extend = background_image is None and background_mode in {"mirror", "gradient"}
         if not extend and (effective_fit_mode == "art" or background_image is not None):
             visible_diameter = spec.art if (effective_fit_mode == "art" or background_image is not None) else spec.cut
@@ -5432,10 +5444,12 @@ def get_image_editor_component():
         function drawFringe(g, view, rect, source, fit) {
           const cfg=getCfg(), circle=cfg.visible_fit?.detected_circle;
           if (cfg.shape!=='circle' || !circle?.alpha_circle || circle.trimmed_outline) return;
-          const r=(fit?cfg.art:cfg.cut)*view.ppm/2, c=side/2;
+          const guide=(fit?cfg.art:cfg.cut)*view.ppm/2, c=side/2;
           const size=(fit?Math.max(rect.w,rect.h):Math.min(rect.w,rect.h));
-          if (Math.abs(size/(fit?circle.circle:circle.cut)-2*r)>1 ||
-              Math.abs(rect.cx-circle.x*rect.w-c)>1 || Math.abs(rect.cy+circle.y*rect.h-c)>1) return;
+          const r=size/(fit?circle.circle:circle.cut)/2;
+          const cx=rect.cx-circle.x*rect.w, cy=rect.cy+circle.y*rect.h;
+          const shifted=Math.max(Math.abs(r-guide),Math.abs(cx-c),Math.abs(cy-c))>1;
+          if (!(r>0) || r>guide*1.5) return;
           const solid=fit && cfg.background_mode==='color' && !instance.customBackgroundReady;
           const key=[instance.token,view.ppm,rect.x,rect.y,rect.w,rect.h,fit,solid,cfg.bg].join('|');
           const layer=instance.rimCanvas || (instance.rimCanvas=document.createElement('canvas'));
@@ -5445,6 +5459,7 @@ def get_image_editor_component():
           g=layer.getContext('2d',{willReadFrequently:true});
           // Só a franja transparente recebe uma camada de apoio.
           const band=Math.max(3,r*.02), f=1+(band+1)/r;
+          if (!shifted) {
           g.save();
           g.beginPath();
           g.arc(c,c,r+1,0,2*Math.PI);
@@ -5453,38 +5468,41 @@ def get_image_editor_component():
           g.clip('evenodd');
           g.drawImage(source,c+(rect.x-c)*f,c+(rect.y-c)*f,rect.w*f,rect.h*f);
           g.restore();
+          }
           g.drawImage(source,rect.x,rect.y,rect.w,rect.h);
           const image=g.getImageData(0,0,side,side), dest=image.data, input=dest.slice();
           const rim=Math.max(2,r*.013), width=solid?rim*4:rim;
           const bg=(cfg.bg||'#FFFFFF').slice(1).match(/../g).map(v=>parseInt(v,16));
           const diff=(a,b)=>Math.max(...a.map((v,i)=>Math.abs(v-b[i])));
           for(let row=0;row<side;row++) {
-            const y=row+.5-c;
+            const y=row+.5-cy;
             if(Math.abs(y)>r+2) continue;
             for(let col=0;col<side;col++) {
-              const x=col+.5-c, d2=x*x+y*y;
+              const x=col+.5-cx, d2=x*x+y*y;
               if(d2<(r-width)**2 || d2>(r+2)**2) continue;
               const d=Math.sqrt(d2), pos=4*(row*side+col);
               const sample=depth=>{
                 const f=(r-depth)/d;
-                const k=4*(Math.floor(c+y*f)*side+Math.floor(c+x*f));
+                const sy=Math.floor(cy+y*f), sx=Math.floor(cx+x*f);
+                if(sx<0||sx>=side||sy<0||sy>=side) return null;
+                const k=4*(sy*side+sx);
                 return input[k+3]>=250?[input[k],input[k+1],input[k+2]]:null;
               };
               const p=sample(rim+1), q=sample(rim*1.5+1), v=sample(2*rim+1);
               const cur=[input[pos],input[pos+1],input[pos+2]];
               if(solid && d>=r-rim && p && diff(p,bg)<=10 && diff(cur,bg)<=40) {
-                dest.set(bg,pos); dest[pos+3]=255; continue;
+                dest.set(bg,pos); if(!shifted) dest[pos+3]=255; continue;
               }
               if(!p||!q||!v||diff(p,q)>10||diff(q,v)>10) continue;
               const rgb=p.map((a,i)=>Math.round((a+q[i]+v[i])/3));
-              const close=solid && diff(rgb,bg)<=40;
+              const close=solid && diff(rgb,bg)<=10;
               if(d<r-rim && (!close||diff(cur,p)>10)) continue;
               if(close) {
                 const t=Math.min(1,Math.max(0,(d-r+width)/(width-rim)));
                 for(let j=0;j<3;j++) rgb[j]+= (bg[j]-rgb[j])*t*t*(3-2*t);
               }
               if(diff(cur,rgb)>48 && input[pos+3]>=220 && Math.min(...cur)<246) continue;
-              dest.set(rgb,pos); dest[pos+3]=255;
+              dest.set(rgb,pos); if(!shifted) dest[pos+3]=255;
             }
           }
           g.putImageData(image,0,0);
