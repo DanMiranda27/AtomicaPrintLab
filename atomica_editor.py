@@ -8877,15 +8877,59 @@ def _autosave(settings, h):
 @st.cache_resource(show_spinner=False)
 def _model_view():
     return st.components.v2.component("atomica_button_model", html="""
-    <div class="model"><canvas width="1440" height="1080" tabindex="0" aria-label="Botton 3D. Use as setas para girar."></canvas>
-    <div><button>Frente e verso</button><button>Só frente</button></div><div><button>45°</button><button>Lateral</button><button>Furta-cor</button></div></div>""",
+    <div class="model">
+      <div class="mock-stage">
+        <div class="mock-views"><button>Frente e verso</button><button>Só frente</button></div>
+        <canvas width="1440" height="1080" tabindex="0" aria-label="Arraste cada botton para girar. Use Tab e as setas pelo teclado."></canvas>
+        <div class="mock-views"><button>45°</button><button>Lateral</button><button>Restaurar posição</button></div>
+        <small class="help"></small>
+      </div>
+      <div class="mock-tools">
+        <div class="head">Acabamento <button class="foil" aria-pressed="true">Furta-cor</button></div>
+        <label>Intensidade <output></output><input class="strength" type="range" min="0" max="100" value="65"></label>
+        <label>Tom do reflexo <output></output><input class="hue" type="range" min="0" max="360" value="0"></label>
+        <label>Brilho <output></output><input class="shine" type="range" value="60"></label>
+        <label>Rugosidade <output></output><input class="rough" type="range" value="32"></label>
+        <div class="head">Fundo</div>
+        <div class="mock-row">
+          <select aria-label="Fundo" class="bg"><option value="paper">Estúdio</option><option value="color">Cor sólida</option><option value="photo">Imagem</option><option value="alpha">Transparente</option></select>
+          <input aria-label="Escolher cor de fundo" type="color" value="#ffffff">
+        </div>
+        <input hidden type="file" accept="image/png,image/jpeg,image/webp" aria-label="Imagem de fundo">
+        <div class="head">Exportar mockup</div>
+        <select class="ratio" aria-label="Proporção">
+          <option value="4:3">4:3 · Paisagem</option><option value="1:1">1:1 · Quadrado</option>
+          <option value="4:5">4:5 · Retrato</option><option value="9:16">9:16 · Stories</option>
+          <option value="16:9">16:9 · Horizontal</option><option value="3:2">3:2 · Foto</option><option value="2:3">2:3 · Vertical</option>
+        </select>
+        <select class="resolution" aria-label="Resolução"><option value="1">Alta resolução</option><option value="0">Redes sociais</option></select>
+        <button class="save" disabled>Baixar PNG</button>
+        <small role="status"></small>
+      </div>
+    </div>""",
     css="""
-    .model {background:radial-gradient(ellipse at 50% 40%,#34495f,#101926 75%);border-radius:22px;text-align:center;padding:0 0 10px;overflow:hidden}
-    .model canvas {display:block;width:min(100%,68vh);margin:0 auto 10px;touch-action:none;cursor:grab;}
+    .model {background:#0d1827;color:#f5f8fc;border-radius:18px;font:500 13px system-ui;display:flex;flex-wrap:wrap;align-items:center;gap:14px;padding:14px;color-scheme:dark}
+    .model * {box-sizing:border-box}
+    .mock-stage {flex:3 1 360px;text-align:center;min-width:0}
+    .mock-tools {flex:1 1 218px;min-width:0;display:grid;grid-template-columns:100%;gap:8px;padding:14px;border-radius:14px;background:#152538}
+    .model canvas {display:block;max-width:100%;max-height:52vh;width:auto;height:auto;margin:12px auto;touch-action:none;cursor:grab;border-radius:12px;background:repeating-conic-gradient(#536176 0 25%,#445166 0 50%) 0 0/22px 22px}
     .model canvas:active {cursor:grabbing}
-    .model button {color:white;font:600 14px system-ui;background:#ffffff10;padding:7px 14px;border:1px solid #ffffff40;border-radius:24px;margin:3px;cursor:pointer}
-    .model button[aria-pressed=true]{background:#057da1;border-color:#46cfe9}
-    .model button:hover,.model button:focus-visible {background:#00789d}
+    .model button,.model select,.model input[type=color] {font:600 13px system-ui;border:1px solid #435269;background:#1c2d42;color:white;border-radius:9px;padding:7px 10px;cursor:pointer;min-width:0}
+    .model button[aria-pressed=true]{background:#076982;border-color:#38d3ed}
+    .model button:hover,.model button:focus-visible{border-color:#3cd7ff}
+    .model .save{background:#c51268;padding:11px 4px}
+    .model :disabled{opacity:.52;cursor:default}
+    .model .head,.mock-row,.mock-views{display:flex;align-items:center;gap:6px;justify-content:space-between}
+    .mock-views{justify-content:center;flex-wrap:wrap}
+    .mock-row select {flex:1}
+    .model input[type=color]{width:42px;height:34px;padding:3px}
+    .model .head{font-size:14px;font-weight:750;border-top:1px solid #34465b;padding-top:9px}
+    .model .head:first-child{border:0;padding:0}
+    .model input[type=range]{display:block;width:100%;margin:4px 0 0;accent-color:#21c3e2;cursor:pointer}
+    .model input[type=file]{max-width:100%;font-size:12px}
+    .model output{float:right;font-variant-numeric:tabular-nums;color:#7ce8fa}
+    .model small{display:block;font-size:12px;color:#bcd0df;line-height:1.4;margin-top:6px}
+    .model small:empty{display:none}
     """,js=r"""
     export default function({parentElement,data}){
       const root=parentElement.querySelector('.model');
@@ -8934,23 +8978,23 @@ def _model_view():
         varying vec3 norm,local;
         varying vec2 tex,mat;
         uniform sampler2D art;
-        uniform float film;
+        uniform float film,gloss,rough,phaseShift;
         void main(){
           vec3 n=normalize(norm),L=normalize(vec3(-.67,.86,1.));
           vec3 R=reflect(vec3(0.,0.,-1.),n);
           float grain=fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453)-.5;
           float f=max(n.z,0.),light=dot(n,L);
-          float shine=pow(max(dot(n,normalize(vec3(-.55,.65,1.))),0.),18.);
+          float shine=pow(max(dot(n,normalize(vec3(-.55,.65,1.))),0.),mix(72.,4.,sqrt(rough)));
           vec3 color;
           if(mat.x<.5){
             vec3 rgb=texture2D(art,tex).rgb;
-            float phase=dot(R.xy,vec2(1.5,-1.2))+3.*local.x-2.9*local.y+5.*dot(local.xy,local.xy);
+            float phase=phaseShift+dot(R.xy,vec2(1.5,-1.2))+3.*local.x-2.9*local.y+5.*dot(local.xy,local.xy);
             vec3 tint=.5+.5*cos(phase+vec3(0.,2.094,4.189));
-            float foil=film*(.18+.24*pow(.5+.5*sin(phase*.92+1.),2.));
+            float foil=film*(1.12-.38*rough)*(.18+.24*pow(.5+.5*sin(phase*.92+1.),2.));
             color=rgb*(1.+foil*(tint-.52)*.70)+foil*tint*.20;
             color*=mat.y*(.65+.21*light+.23*f);
             float rim=1.-smoothstep(-.045,.003,local.z);
-            color=mix(color,vec3(1.,.972,.95),(.065+.84*rim)*shine+.12*pow(1.-f,3.)+.025);
+            color=mix(color,vec3(1.,.972,.95),clamp(gloss*((.065+.84*rim)*shine*(1.27-rough)+.12*pow(1.-f,3.)+.025),0.,.97));
           }else if(mat.x<2.5){
             float ao=mat.y;
             vec2 pos=mat2(.997,.078,-.078,.997)*vec2(-local.x-.016,local.y-.12);
@@ -8976,7 +9020,7 @@ def _model_view():
             float strip=pow(abs(dot(R,normalize(vec3(-.22,.75,.5)))),9.);
             color=vec3(.98,.93,.84)*(.12+.21*light+.94*strip+1.22*pow(1.-abs(R.y-.23)*.72,12.));
           }
-          gl_FragColor=vec4(color+.014*grain,1.);
+          gl_FragColor=vec4(color+(.005+.027*rough)*grain,1.);
         }`);
       gl.linkProgram(program);
       if(!gl.getProgramParameter(program,gl.LINK_STATUS)){fallback();return}
@@ -9090,38 +9134,131 @@ def _model_view():
       }
       const tex=gl.createTexture(),tilt=gl.getUniformLocation(program,'tilt');
       const film=gl.getUniformLocation(program,'film');
-      const pairBase=layer(1440,1080);
-      let cached=false,frame=0;
-      let x=0,y=0,drag=null,ready=false,pair=true,holo=true;
-      function paint(angle,pitch,cx,cy,r){
+      const $=s=>root.querySelector(s);
+      const buttons=root.querySelectorAll('.mock-views button');
+      const foil=$('.foil'),save=$('.save'),bg=$('.bg'),color=$('[type=color]'),file=$('[type=file]');
+      const status=$('[role=status]'),ratio=$('.ratio'),resolution=$('.resolution');
+      const uniform=k=>gl.getUniformLocation(program,k);
+      const gloss=uniform('gloss'),rough=uniform('rough'),phaseShift=uniform('phaseShift');
+      const strength=$('.strength'),hue=$('.hue'),shine=$('.shine'),texture=$('.rough');
+      let frame=0,drag=null,ready=false,pair=true,holo=true,selected=0,photoBg=null;
+      const poses=[[0,0],[Math.PI+.018,-.095]];
+      let positions=[];
+      function sizes(){
+        const [a,b]=ratio.value.split(':').map(Number);
+        const unit=Number(resolution.value)?Math.round(3200/Math.max(a,b)):
+          ({'1:1':1080,'4:5':270,'9:16':120,'16:9':120,'4:3':360,'3:2':540,'2:3':540})[ratio.value];
+        return [a*unit,b*unit];
+      }
+      function layout(w,h){
+        const portrait=h>w*1.1;
+        const dx=portrait?.36:.69,dy=portrait?.69:.34;
+        const r=Math.min(w/(2.35+(pair?2*dx:0)),h/(2.46+(pair?2*dy:0)))*(data.square?.88:1);
+        const cx=w/2,cy=h/2-.055*r;
+        return pair?[[cx-r*dx,cy+r*dy,r],[cx+r*dx,cy-r*dy,r]]:[[cx,cy,r]];
+      }
+      function paint(target,index,place){
+        const [cx,cy,r]=place;
         gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-        gl.uniform2f(tilt,angle,pitch);
-        gl.uniform1f(film,holo?1:0);
+        gl.uniform2f(tilt,...poses[index]);
+        gl.uniform1f(film,holo?strength.value/65:0);
+        gl.uniform1f(phaseShift,hue.value*Math.PI/180);
+        gl.uniform1f(gloss,shine.value/60);
+        gl.uniform1f(rough,texture.value/100);
         gl.bindTexture(gl.TEXTURE_2D,tex);
         gl.drawElements(gl.TRIANGLES,indices.length,gl.UNSIGNED_SHORT,0);
         const w=r/.68;
-        ctx.save();
-        ctx.shadowColor='#26180dcc';ctx.shadowBlur=r*.115;ctx.shadowOffsetX=r*.088;ctx.shadowOffsetY=r*.14;
-        ctx.drawImage(canvas,cx-w,cy-w,2*w,2*w);
-        ctx.shadowBlur=r*.04;ctx.shadowOffsetX=r*.025;ctx.shadowOffsetY=r*.04;ctx.shadowColor='#28180988';
-        ctx.drawImage(canvas,cx-w,cy-w,2*w,2*w);
-        ctx.restore();
+        target.save();
+        target.shadowColor='#26180da6';target.shadowBlur=r*.115;target.shadowOffsetX=r*.088;target.shadowOffsetY=r*.14;
+        target.drawImage(canvas,cx-w,cy-w,2*w,2*w);
+        target.shadowBlur=r*.04;target.shadowOffsetX=r*.025;target.shadowOffsetY=r*.04;target.shadowColor='#28180988';
+        target.drawImage(canvas,cx-w,cy-w,2*w,2*w);
+        target.restore();
       }
-      const buttons=root.querySelectorAll('button');
+      function scene(target,places){
+        const {width:w,height:h}=target.canvas;
+        target.clearRect(0,0,w,h);
+        if(bg.value==='color'){
+          target.fillStyle=color.value;target.fillRect(0,0,w,h);
+        }else if(bg.value!=='alpha'){
+          const source=bg.value==='photo'&&photoBg?photoBg:paper;
+          const scale=Math.max(w/source.width,h/source.height);
+          const sw=source.width*scale,sh=source.height*scale;
+          target.drawImage(source,(w-sw)/2,(h-sh)/2,sw,sh);
+        }
+        if(pair)paint(target,1,places[1]);
+        paint(target,0,places[0]);
+      }
       function draw(){
-        if(!ready)return;
-        y=Math.max(-1.55,Math.min(1.55,y));
-        ctx.drawImage(paper,0,0);
-        if(pair && !cached){
-          paint(Math.PI+.018,-.095,955,446,data.square?304:329);
-          pairBase.getContext('2d').drawImage(screen,0,0);
-          cached=true;
-        }else if(pair)ctx.drawImage(pairBase,0,0);
-        paint(x,y,pair?486:720,pair?605:514,pair?(data.square?306:334):(data.square?394:447));
-        buttons[4].setAttribute('aria-pressed',String(holo));
+        const [w,h]=sizes(),scale=1440/Math.max(w,h);
+        if(screen.width!==Math.round(w*scale)||screen.height!==Math.round(h*scale)){
+          screen.width=Math.round(w*scale);screen.height=Math.round(h*scale);
+        }
+        positions=layout(screen.width,screen.height);
+        if(ready)scene(ctx,positions);
         buttons[0].setAttribute('aria-pressed',String(pair));
         buttons[1].setAttribute('aria-pressed',String(!pair));
+        foil.setAttribute('aria-pressed',String(holo));
+        foil.textContent=holo?'✓ Furta-cor':'Furta-cor';
+        strength.disabled=hue.disabled=!holo;
+        file.hidden=bg.value!=='photo';
+        for(const s of [strength,hue,shine,texture])s.previousElementSibling.textContent=s.value+(s===hue?'°':'%');
+        $('.help').textContent=pair?'Arraste cada peça para girar. Ângulos aplicados '+(selected?'à peça de trás.':'à peça da frente.'):'Arraste para girar ou use as setas.';
+        if(!busy){
+          save.disabled=!ready||(bg.value==='photo'&&!photoBg);
+          save.textContent='Baixar PNG · '+w+' × '+h;
+        }
       }
+      let busy=false;
+      function queue(){if(!frame)frame=requestAnimationFrame(()=>{frame=0;draw()})}
+      function preset(i){
+        if(i===0||i===1||i===4){
+          if(i!==4)pair=i===0;
+          selected=0;poses[0]=[0,0];poses[1]=[Math.PI+.018,-.095];
+        }else poses[selected]=[selected?Math.PI:0,0].map((v,j)=>v+(i===2?[-.31,-.744]:[0,-1.444])[j]);
+        draw();
+      }
+      buttons.forEach((b,i)=>b.onclick=()=>preset(i));
+      foil.onclick=()=>{holo=!holo;draw()};
+      for(const s of [strength,hue,shine,texture])s.oninput=queue;
+      color.oninput=()=>{bg.value='color';queue()};
+      for(const s of [ratio,resolution,bg])s.onchange=()=>{status.textContent='';draw()};
+      file.onchange=()=>{
+        const f=file.files[0];if(!f)return;
+        const url=URL.createObjectURL(f),im=new Image();
+        photoBg=null;draw();
+        im.onload=()=>{URL.revokeObjectURL(url);if(file.files[0]===f){photoBg=im;status.textContent='';draw()}};
+        im.onerror=()=>{URL.revokeObjectURL(url);status.textContent='Não foi possível abrir a imagem.'};
+        im.src=url;
+      };
+      function exportFrame(){
+        const [w,h]=sizes(),out=layer(w,h),places=layout(w,h);
+        const side=Math.min(4096,gl.getParameter(gl.MAX_RENDERBUFFER_SIZE),Math.ceil(2*places[0][2]/.68));
+        const normal=canvas.width;
+        try{
+          canvas.width=canvas.height=side;
+          gl.viewport(0,0,side,side);
+          scene(out.getContext('2d'),places);
+          if(gl.isContextLost()||gl.getError()!==gl.NO_ERROR)throw Error();
+          return out;
+        }finally{
+          canvas.width=canvas.height=normal;gl.viewport(0,0,normal,normal);
+        }
+      }
+      save.onclick=async()=>{
+        if(!ready||busy)return;
+        busy=true;save.disabled=true;save.textContent='Preparando PNG…';status.textContent='';
+        try{
+          const out=exportFrame();
+          const blob=await new Promise(resolve=>out.toBlob(resolve,'image/png'));
+          if(!blob)throw Error();
+          const url=URL.createObjectURL(blob),link=document.createElement('a');
+          link.href=url;link.download='Atomica-Mockup-'+out.width+'x'+out.height+'.png';
+          document.body.appendChild(link);link.click();link.remove();
+          setTimeout(()=>URL.revokeObjectURL(url),60000);
+        }catch(e){status.textContent='Não foi possível gerar o PNG. Tente uma resolução menor.'}
+        finally{busy=false;draw()}
+      };
       function upload(texture,image){
         gl.bindTexture(gl.TEXTURE_2D,texture);
         gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,image);
@@ -9140,7 +9277,7 @@ def _model_view():
             g.save();g.translate(480*(i+i%2),216*(j+j%2));g.scale(i%2?-1:1,j%2?-1:1);
             g.drawImage(photo,0,0,480,216,0,0,480,216);g.restore();
           }
-          g.restore();cached=false;draw();
+          g.restore();draw();
         };
         photo.src=data.studio;
       }
@@ -9162,31 +9299,44 @@ def _model_view():
         sampler.putImageData(pixels,0,0);
         upload(tex,tile);ready=true;draw();
       };
+      img.onerror=()=>status.textContent='Não foi possível abrir a textura da arte.';
       img.src=data.image;
-      buttons.forEach((b,i)=>b.onclick=()=>{
-        if(i===4)holo=!holo;
-        else{
-          pair=i===0;
-          x=[0,0,-.31,0][i];y=[0,0,-.744,-1.444][i];
-        }
-        draw();
-      });
-      screen.onpointerdown=e=>{screen.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY,x,y]};
-      screen.onpointermove=e=>{if(drag){pair=false;x=drag[2]+(e.clientX-drag[0])*6/screen.clientWidth;y=drag[3]+(e.clientY-drag[1])*4/screen.clientWidth;if(!frame)frame=requestAnimationFrame(()=>{frame=0;draw()})}};
+      function rotate(i,x,y){
+        poses[i]=[x,Math.max(-1.55,Math.min(1.55,y))];queue();
+      }
+      screen.onpointerdown=e=>{
+        const box=screen.getBoundingClientRect(),px=(e.clientX-box.left)*screen.width/box.width,py=(e.clientY-box.top)*screen.height/box.height;
+        const dist=([a,b])=>Math.hypot(px-a,py-b);
+        selected=pair&&dist(positions[1])<dist(positions[0])?1:0;
+        screen.setPointerCapture(e.pointerId);
+        drag=[e.clientX,e.clientY,...poses[selected],positions[selected][2]*box.width/screen.width];
+        queue();
+      };
+      screen.onpointermove=e=>{
+        if(drag)rotate(selected,drag[2]+(e.clientX-drag[0])*1.6/drag[4],drag[3]+(e.clientY-drag[1])*1.6/drag[4]);
+      };
       screen.onlostpointercapture=()=>drag=null;
-      screen.onkeydown=e=>{if(e.key.startsWith('Arrow')){e.preventDefault();pair=false;x+=.15*((e.key==='ArrowRight')-(e.key==='ArrowLeft'));y+=.1*((e.key==='ArrowDown')-(e.key==='ArrowUp'));draw()}};
+      screen.onkeydown=e=>{
+        if(pair&&e.key===' '){e.preventDefault();selected=1-selected;queue()}
+        if(e.key.startsWith('Arrow')){
+          e.preventDefault();
+          rotate(selected,poses[selected][0]+.15*((e.key==='ArrowRight')-(e.key==='ArrowLeft')),
+            poses[selected][1]+.1*((e.key==='ArrowDown')-(e.key==='ArrowUp')));
+        }
+      };
+      draw();
       return ()=>{photo.onload=null;cancelAnimationFrame(frame);img.onload=null;gl.deleteTexture(tex);gl.deleteBuffer(vb);gl.deleteBuffer(ib);gl.deleteProgram(program)};
     }""")
 
 
 @st.dialog("Simulação 3D", width="large")
 def _show_model(spec, item, bg, mode, fill, blur, zoom, x, y, custom):
-    image = render_artwork(spec, load_image_preview(item["image_digest"], item["image"]),
-        ppm=1024/spec.cut, zoom=zoom, off_x=x, off_y=y, bg=bg, fit_mode=mode,
+    image = render_artwork(spec, load_image_preview(item["image_digest"], item["image"], max_side=2560),
+        ppm=2048/spec.cut, zoom=zoom, off_x=x, off_y=y, bg=bg, fit_mode=mode,
         background_mode=fill, blur_mm=blur, clip_cut=False,
         background_image=load_image(custom) if custom else None)
     buf = io.BytesIO()
-    image.convert("RGB").resize((1024, 1024), Image.Resampling.LANCZOS).save(buf, "PNG")
+    image.convert("RGB").save(buf, "PNG")
     studio = ""
     local = _recovery_path()
     if local and spec.shape == "circle":
@@ -9196,7 +9346,7 @@ def _show_model(spec, item, bg, mode, fill, blur, zoom, x, y, custom):
     _model_view()(data={"studio":studio,"image":"data:image/png;base64,"+base64.b64encode(buf.getvalue()).decode(),
                         "face":min(1, spec.art/spec.cut), "fold":min(1,spec.fold/spec.cut), "square":spec.shape=="square"},
                   key="button_model")
-    st.caption(f"{spec.size:g} mm · Arraste para girar e ver o verso. Acabamento ilustrativo.")
+    st.caption(f"{spec.size:g} mm · O acabamento é ilustrativo e não altera os arquivos de impressão.")
 
 def main():
     st.set_page_config(
