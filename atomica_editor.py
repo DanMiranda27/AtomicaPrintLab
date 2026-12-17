@@ -8878,7 +8878,7 @@ def _autosave(settings, h):
 def _model_view():
     return st.components.v2.component("atomica_button_model", html="""
     <div class="model"><canvas width="1440" height="1080" tabindex="0" aria-label="Botton 3D. Use as setas para girar."></canvas>
-    <div><button>Frente e verso</button><button>Só frente</button></div><div><button>Inclinado</button><button>Lateral</button><button>Furta-cor</button></div></div>""",
+    <div><button>Frente e verso</button><button>Só frente</button></div><div><button>45°</button><button>Lateral</button><button>Furta-cor</button></div></div>""",
     css="""
     .model {background:radial-gradient(ellipse at 50% 40%,#34495f,#101926 75%);border-radius:22px;text-align:center;padding:0 0 10px;overflow:hidden}
     .model canvas {display:block;width:min(100%,68vh);margin:0 auto 10px;touch-action:none;cursor:grab;}
@@ -8928,7 +8928,7 @@ def _model_view():
         const s=gl.createShader(type);gl.shaderSource(s,source);gl.compileShader(s);
         gl.attachShader(program,s);gl.deleteShader(s);
       }
-      shader(gl.VERTEX_SHADER,'attribute vec3 p,n;attribute vec2 uv;uniform vec2 tilt;attribute vec2 material;varying vec3 norm,local;varying vec2 tex,mat;void main(){vec2 c=cos(tilt),s=sin(tilt);mat3 r=mat3(c.x,0.,-s.x,0.,1.,0.,s.x,0.,c.x)*mat3(1.,0.,0.,0.,c.y,s.y,0.,-s.y,c.y);vec3 v=r*p;local=p;mat=material;norm=r*n;tex=uv;gl_Position=vec4(v.x*.68,v.y*.68,-v.z*.45,1.-v.z*.12);}');
+      shader(gl.VERTEX_SHADER,'attribute vec3 p,n;attribute vec2 uv;uniform vec2 tilt;attribute vec2 material;varying vec3 norm,local;varying vec2 tex,mat;void main(){vec2 c=cos(tilt),s=sin(tilt);mat3 r=mat3(c.x,0.,-s.x,0.,1.,0.,s.x,0.,c.x)*mat3(1.,0.,0.,0.,c.y,s.y,0.,-s.y,c.y);vec3 v=r*p;local=p;mat=material;norm=r*n;tex=uv;gl_Position=vec4(v.x*.68,v.y*.68,-v.z*.45,1.-v.z*.054);}');
       shader(gl.FRAGMENT_SHADER,`
         precision highp float;
         varying vec3 norm,local;
@@ -8940,7 +8940,7 @@ def _model_view():
           vec3 R=reflect(vec3(0.,0.,-1.),n);
           float grain=fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453)-.5;
           float f=max(n.z,0.),light=dot(n,L);
-          float shine=pow(max(dot(n,normalize(vec3(-.55,.65,1.))),0.),29.);
+          float shine=pow(max(dot(n,normalize(vec3(-.55,.65,1.))),0.),18.);
           vec3 color;
           if(mat.x<.5){
             vec3 rgb=texture2D(art,tex).rgb;
@@ -8949,17 +8949,18 @@ def _model_view():
             float foil=film*(.18+.24*pow(.5+.5*sin(phase*.92+1.),2.));
             color=rgb*(1.+foil*(tint-.52)*.70)+foil*tint*.20;
             color*=.65+.21*light+.23*f;
-            color=mix(color,vec3(1.,.972,.95),.77*shine+.12*pow(1.-f,3.)+.025);
+            float rim=1.-smoothstep(-.045,.003,local.z);
+            color=mix(color,vec3(1.,.972,.95),(.065+.84*rim)*shine+.12*pow(1.-f,3.)+.025);
           }else if(mat.x<2.5){
             float ao=mat.y;
             if(mat.x<1.5){
-              vec2 p=vec2(-local.x,local.y-.17);
-              vec2 q=mat2(.958,.286,-.286,.958)*p;
+              vec2 p=vec2(-local.x,local.y-.12);
+              vec2 q=mat2(.997,.078,-.078,.997)*p;
               float dist=length(max(abs(q-vec2(.038,-.065))-vec2(.59,.105),vec2(0.)));
               ao*=1.-.42*exp(-dist*18.);
               ao*=1.-.20*exp(-length(max(abs(q)-vec2(.59,.102),vec2(0.)))*52.);
             }
-            color=vec3(1.,.988,.966)*ao*(.56+.23*f+.235*light)+.19*shine;
+            color=vec3(1.,.988,.966)*ao*(.61+.23*f+.235*light)+.19*shine;
           }else{
             float strip=pow(abs(dot(R,normalize(vec3(-.22,.75,.5)))),9.);
             color=vec3(.98,.93,.84)*(.32+.22*light+.72*strip+.73*pow(1.-abs(R.y-.23)*.72,18.));
@@ -8991,24 +8992,26 @@ def _model_view():
       const profile=[];
       for(let i=0;i<=36;i++){
         const r=i/36;
-        profile.push([.92*r,.087*(1-r*r),Math.atan(.189*r),data.face*.918*r]);
+        profile.push([.92*r,.094*(1-r*r),Math.atan(.204*r),data.face*(.893*r+.024*r*r*r)]);
       }
       for(let i=1;i<=28;i++){
         const a=i*pi/56;
-        const t=a<=.97?data.face*(.918+.082*a/.97):data.face+(data.fold-data.face)*.55*(a-.97)/(pi/2-.97);
+        const t=a<=.97?data.face*(.917+.083*a/.97):data.face+(data.fold-data.face)*.55*(a-.97)/(pi/2-.97);
         profile.push([.92+.08*Math.sin(a),.08*(Math.cos(a)-1),a+.18*(1-i/28),t]);
       }
-      profile.push([1,-.128,1.57,data.fold],[.996,-.148,2,data.fold+.12*(1-data.fold)],
-        [.985,-.165,2.52,data.fold+.26*(1-data.fold)],[.966,-.17,pi,data.fold+.43*(1-data.fold)],
-        [.88,-.165,pi,1]);
+      profile.push([1,-.103,1.57,data.fold],[.998,-.112,1.75,data.fold+.1*(1-data.fold)]);
       shell(profile,0);
-      shell([[.965,-.165,1.55,0],[.959,-.199,2.2,0],[.94,-.211,2.78,0],[.913,-.215,pi,0],
-        [.881,-.211,3.44,0],[.852,-.192,4.05,0],[.83,-.13,4.5,0,.85],
-        [.81,-.103,3.95,0,.79],[.78,-.095,pi,0,.81],[.71,-.095,pi,0,.98],[0,-.095,pi,0]],1);
-      // Coordenadas locais do fecho, com altura positiva para fora da base.
-      const C=Math.cos(.29),S=Math.sin(.29);
+      // Bordo branco prensado e junta da base.
+      shell([[.998,-.112,1.61,0],[.993,-.129,2.03,0],[.982,-.14,2.56,0],
+        [.961,-.148,2.97,0],[.95,-.149,3.2,0,.87],[.943,-.144,4,0,.62],
+        [.937,-.143,3.75,0,.65],[.926,-.148,3.1,0],[.86,-.168,3.14,0]],1);
+      shell([[.874,-.162,2.69,0,.97],[.857,-.17,2.53,0],[.845,-.197,2.2,0],
+        [.828,-.212,2.68,0],[.805,-.216,pi,0],[.782,-.208,3.72,0],
+        [.766,-.188,4.2,0],[.743,-.084,4.52,0,.93],[.73,-.059,4.04,0,.82],
+        [.704,-.052,pi,0,.88],[.64,-.052,pi,0,.99],[0,-.052,pi,0]],1);
+      const C=Math.cos(.078),S=Math.sin(.078);
       function fitting(x,y,z,nx,ny,nz,metal=2){
-        return [-C*x-S*y,.17-S*x+C*y,-z,-C*nx-S*ny,-S*nx+C*ny,-nz,0,0,metal,1];
+        return [-C*x-S*y,.12-S*x+C*y,-z,-C*nx-S*ny,-S*nx+C*ny,-nz,0,0,metal,1];
       }
       function box(x,y,z,w,h,d,r){
         const half=[w/2,h/2,d/2];
@@ -9024,26 +9027,25 @@ def _model_view():
           });
         }
       }
-      box(0,0,.129,1.24,.247,.08,.033);
-      box(-.494,.012,.219,.237,.179,.148,.041);
-      box(-.496,.055,.288,.234,.12,.073,.032);
-      for(const y of [-.071,.092])box(.482,y,.205,.231,.056,.116,.019);
-      box(.58,.01,.206,.047,.17,.114,.019);
-      box(.398,.01,.194,.039,.17,.074,.015);
-      function tube(path,r){
-        grid(18,path.length-1,(u,v,i)=>{
-          const [x,y,z]=path[i],a=path[Math.max(0,i-1)],b=path[Math.min(path.length-1,i+1)];
-          const t=Math.atan2(b[2]-a[2],b[0]-a[0]),ny=Math.cos(u*2*pi),d=Math.sin(u*2*pi);
-          const nx=-d*Math.sin(t),nz=d*Math.cos(t);
-          return fitting(x+r*nx,y+r*ny,z+r*nz,nx,ny,nz,3);
-        });
+      box(0,0,.071,1.26,.30,.052,.023);
+      box(-.49,.005,.132,.265,.205,.099,.04);
+      box(-.49,.035,.175,.269,.213,.074,.036);
+      for(const y of [-.067,.105])box(.492,y,.138,.254,.061,.09,.026);
+      box(.587,.018,.138,.064,.181,.09,.03);
+      for(const x of [-.2,.25])box(x,-.017,.115,.029,.11,.054,.012);
+      const wire=[[-.505,.055,.174],[.365,.055,.174]];
+      for(let j=0;j<=36;j++){
+        const a=pi*j/36;
+        wire.push([.50+.046*Math.sin(a),.012+.043*Math.cos(a),.15+.024*Math.cos(a)]);
       }
-      const wire=[[-.51,.031,.272],[.489,.031,.272]];
-      for(let j=1;j<=28;j++){
-        const a=pi*j/28;
-        wire.push([.489+.045*Math.sin(a),.031,.227+.045*Math.cos(a)]);
-      }
-      wire.push([-.18,.031,.182]);tube(wire,.015);
+      wire.push([-.42,-.031,.126]);
+      grid(24,wire.length-1,(u,v,i)=>{
+        const a=wire[Math.max(i-1,0)],b=wire[Math.min(i+1,wire.length-1)];
+        const heading=Math.atan2(b[1]-a[1],b[0]-a[0]),d=Math.sin(2*pi*u);
+        const nx=-d*Math.sin(heading),ny=d*Math.cos(heading),nz=Math.cos(2*pi*u);
+        const [x,y,z]=wire[i],r=.014;
+        return fitting(x+r*nx,y+r*ny,z+r*nz,nx,ny,nz,3);
+      });
       if(vertices.length/10>=65536)throw Error('Malha excedeu o limite');
       const vb=gl.createBuffer(),ib=gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER,vb);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(vertices),gl.STATIC_DRAW);
@@ -9074,10 +9076,10 @@ def _model_view():
       const buttons=root.querySelectorAll('button');
       function draw(){
         if(!ready)return;
-        y=Math.max(-1.35,Math.min(1.35,y));
+        y=Math.max(-1.55,Math.min(1.55,y));
         ctx.drawImage(paper,0,0);
         if(pair && !cached){
-          paint(Math.PI+.18,-.19,955,446,data.square?304:329);
+          paint(Math.PI+.018,-.095,955,446,data.square?304:329);
           pairBase.getContext('2d').drawImage(screen,0,0);
           cached=true;
         }else if(pair)ctx.drawImage(pairBase,0,0);
@@ -9115,7 +9117,7 @@ def _model_view():
         if(i===4)holo=!holo;
         else{
           pair=i===0;
-          x=[-.07,0,-.45,1.49][i];y=[-.12,0,-.23,0][i];
+          x=[-.07,0,-.31,0][i];y=[-.12,0,-.744,-1.444][i];
         }
         draw();
       });
