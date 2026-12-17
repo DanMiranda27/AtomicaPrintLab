@@ -8885,7 +8885,12 @@ def _model_view():
         <small class="help"></small>
       </div>
       <div class="mock-tools">
-        <div class="head">Acabamento <button class="foil" aria-pressed="true">Furta-cor</button></div>
+        <div class="head">Acabamento <button class="foil" aria-pressed="true">Ativo</button></div>
+        <select class="finish" aria-label="Efeito holográfico">
+          <option value="0">Furta-cor</option>
+          <option value="1">Glitter</option>
+          <option value="2">Estrelas</option>
+        </select>
         <label>Intensidade <output></output><input class="strength" type="range" min="0" max="100" value="65"></label>
         <label>Tom do reflexo <output></output><input class="hue" type="range" min="0" max="360" value="0"></label>
         <label>Brilho <output></output><input class="shine" type="range" value="60"></label>
@@ -8979,6 +8984,47 @@ def _model_view():
         varying vec2 tex,mat;
         uniform sampler2D art;
         uniform float film,gloss,rough,phaseShift;
+        uniform float finish,faceRatio,texel;
+        // A malha da película acompanha as UVs, inclusive na borda virada.
+        vec3 randomCell(vec2 cell){
+          vec3 p=fract(vec3(cell.xyx)*vec3(.1031,.1030,.0973));
+          p+=dot(p,p.yxz+33.33);
+          return fract((p.xxy+p.yxx)*p.zyx);
+        }
+        float starShape(vec2 p){
+          vec2 q=abs(p);
+          return q.x+q.y+1.70*sqrt(q.x*q.y);
+        }
+        vec3 flakes(vec2 uv,vec3 reflection,float scale,float seed,float stars,float size){
+          vec2 grid=uv*scale+vec2(17.91,49.36)*seed;
+          vec2 id=floor(grid);
+          vec3 a=randomCell(id),b=randomCell(id+73.14);
+          if(a.z>mix(.86,.59,stars))return vec3(0.);
+          float radius=size*(.38+.62*b.x*b.x);
+          vec2 p=(fract(grid)-.5+(a.xy-.5)*(1.-2.*radius))/radius;
+          if(dot(p,p)>2.)return vec3(0.);
+          float angle=b.y*6.28318;
+          float c=cos(angle),s=sin(angle);
+          p=mat2(c,s,-s,c)*p;
+          vec2 q=abs(p);
+          float d=max(q.x,dot(q,vec2(.5,.8660254)))/.87;
+          if(stars>.5){
+            d=starShape(p);
+            if(b.z>.59)d=min(d,1.12*starShape(vec2(p.x+p.y,p.x-p.y)*.7071));
+          }
+          float aa=clamp(texel*scale/radius,.028,.72);
+          float mask=1.-smoothstep(1.-aa,1.+aa,d);
+          mask=max(mask,stars*.21*exp(-dot(p,p)*3.6));
+          float wave=dot(reflection.xy,vec2(5.,-3.))+dot(uv,vec2(5.,8.));
+          float phase=phaseShift+wave+(b.y-.5)*4.8+seed;
+          vec3 spectrum=.5+.5*cos(phase+vec3(0.,2.0944,4.1888));
+          float sparkle=.5+.5*cos(1.9*wave+6.28*b.z+dot(reflection.xy,vec2(c,s))*6.);
+          float flash=sparkle*sparkle;
+          vec3 hue=mix(spectrum,vec3(1.),.10+.24*stars+.46*flash*flash);
+          float amount=mask*(.24+.72*flash+.11*b.x)*(1.-.45*rough);
+          return hue*amount;
+        }
+
         void main(){
           vec3 n=normalize(norm),L=normalize(vec3(-.67,.86,1.));
           vec3 R=reflect(vec3(0.,0.,-1.),n);
@@ -8988,10 +9034,32 @@ def _model_view():
           vec3 color;
           if(mat.x<.5){
             vec3 rgb=texture2D(art,tex).rgb;
-            float phase=phaseShift+dot(R.xy,vec2(1.5,-1.2))+3.*local.x-2.9*local.y+5.*dot(local.xy,local.xy);
-            vec3 tint=.5+.5*cos(phase+vec3(0.,2.094,4.189));
-            float foil=film*(1.12-.38*rough)*(.18+.24*pow(.5+.5*sin(phase*.92+1.),2.));
-            color=rgb*(1.+foil*(tint-.52)*.70)+foil*tint*.20;
+            if(finish<.5||film==0.){
+              // Faixas espectrais contínuas com transição suave entre as ordens.
+              vec2 p=(tex-.5)*2./faceRatio;
+              float optical=phaseShift/6.283185+dot(R.xy,vec2(.48,-.39))
+                            +dot(p,vec2(.32,.46))+.64*dot(p,p)+.055;
+              vec3 prism=abs(fract(optical+vec3(0.,.666667,.333333))*6.-3.)-1.;
+              vec3 tint=smoothstep(vec3(-.18),vec3(1.17),prism);
+              float luma=dot(rgb,vec3(.2126,.7152,.0722));
+              float bands=.5+.5*cos(6.283185*(optical*.77+.17*p.x));
+              float opacity=clamp(film*(1.15-.63*rough)*(.36+.22*bands)*(.64+.36*gloss),0.,.81);
+              vec3 iridescent=tint*(.84+.16*luma)+rgb*.28;
+              color=mix(rgb,iridescent,opacity);
+            }else{
+              vec2 uv=(tex-.5)/faceRatio;
+              vec2 other=mat2(.8,.6,-.6,.8)*uv;
+              vec3 lightFilm;
+              if(finish<1.5){
+                lightFilm=flakes(uv,R,33.,1.,0.,.33)
+                         +flakes(other,R,47.,2.,0.,.25);
+              }else{
+                lightFilm=flakes(uv,R,13.,3.,1.,.34)
+                         +flakes(other,R,19.,4.,1.,.21);
+              }
+              vec3 glint=clamp(lightFilm*film*(.91+.24*gloss),0.,1.);
+              color=rgb*(1.-.52*max(glint.r,max(glint.g,glint.b)))+glint;
+            }
             color*=mat.y*(.65+.21*light+.23*f);
             float rim=1.-smoothstep(-.045,.003,local.z);
             color=mix(color,vec3(1.,.972,.95),clamp(gloss*((.065+.84*rim)*shine*(1.27-rough)+.12*pow(1.-f,3.)+.025),0.,.97));
@@ -9140,6 +9208,8 @@ def _model_view():
       const status=$('[role=status]'),ratio=$('.ratio'),resolution=$('.resolution');
       const uniform=k=>gl.getUniformLocation(program,k);
       const gloss=uniform('gloss'),rough=uniform('rough'),phaseShift=uniform('phaseShift');
+      const finish=$('.finish'),finishId=uniform('finish'),texel=uniform('texel');
+      gl.uniform1f(uniform('faceRatio'),data.face);
       const strength=$('.strength'),hue=$('.hue'),shine=$('.shine'),texture=$('.rough');
       let frame=0,drag=null,ready=false,pair=true,holo=true,selected=0,photoBg=null;
       const poses=[[0,0],[Math.PI+.018,-.095]];
@@ -9161,6 +9231,8 @@ def _model_view():
         const [cx,cy,r]=place;
         gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
         gl.uniform2f(tilt,...poses[index]);
+        gl.uniform1f(finishId,Number(finish.value));
+        gl.uniform1f(texel,1/(canvas.width*.68));
         gl.uniform1f(film,holo?strength.value/65:0);
         gl.uniform1f(phaseShift,hue.value*Math.PI/180);
         gl.uniform1f(gloss,shine.value/60);
@@ -9199,7 +9271,7 @@ def _model_view():
         buttons[0].setAttribute('aria-pressed',String(pair));
         buttons[1].setAttribute('aria-pressed',String(!pair));
         foil.setAttribute('aria-pressed',String(holo));
-        foil.textContent=holo?'✓ Furta-cor':'Furta-cor';
+        foil.textContent=holo?'✓ Ativo':'Desativado';
         strength.disabled=hue.disabled=!holo;
         file.hidden=bg.value!=='photo';
         for(const s of [strength,hue,shine,texture])s.previousElementSibling.textContent=s.value+(s===hue?'°':'%');
@@ -9219,6 +9291,7 @@ def _model_view():
         draw();
       }
       buttons.forEach((b,i)=>b.onclick=()=>preset(i));
+      finish.onchange=()=>{holo=true;draw()};
       foil.onclick=()=>{holo=!holo;draw()};
       for(const s of [strength,hue,shine,texture])s.oninput=queue;
       color.oninput=()=>{bg.value='color';queue()};
