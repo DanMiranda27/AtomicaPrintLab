@@ -4432,8 +4432,19 @@ def _remove_artworks_from_pool(item_ids) -> int:
         int(value) for value in batch_ids if int(value) not in targets
     ]
     if selected_id in targets:
+        # A próxima sobrevivente ocupa a posição da excluída, descontadas
+        # as exclusões anteriores. No fim do Pool, volte à última disponível.
         remaining = st.session_state["artwork_items"]
-        st.session_state["artwork_selected_id"] = int(remaining[0]["id"]) if remaining else None
+        position = 0
+        for item in items:
+            item_id = int(item["id"])
+            if item_id == selected_id:
+                break
+            if item_id not in targets:
+                position += 1
+        successor = int(remaining[min(position, len(remaining)-1)]["id"]) if remaining else None
+        st.session_state["artwork_selected_id"] = successor
+        st.session_state.pop("_editor_navigation_target_id", None)
     return len(targets)
 
 
@@ -9518,10 +9529,7 @@ def main():
                                     items[index + 1], items[index] = items[index], items[index + 1]
                                     st.rerun()
                                 if action_cols[2].button("×", key=f"pool_remove_{item['id']}", help="Remover esta arte", use_container_width=True):
-                                    st.session_state["artwork_items"] = [entry for entry in st.session_state["artwork_items"] if entry["id"] != item["id"]]
-                                    if selected:
-                                        remaining = st.session_state["artwork_items"]
-                                        st.session_state["artwork_selected_id"] = remaining[0]["id"] if remaining else None
+                                    _remove_artwork_from_pool(item["id"])
                                     st.rerun()
 
             fallback_total = sum(max(1, int(item.get("qty", 1))) for item in st.session_state["artwork_items"])
