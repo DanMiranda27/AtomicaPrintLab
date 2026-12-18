@@ -8974,9 +8974,17 @@ def _autosave(settings, h):
 
 @st.cache_resource(show_spinner=False)
 def _model_view():
-    return st.components.v2.component("atomica_button_model_r20", html="""
+    return st.components.v2.component("atomica_button_model_r21", html="""
     <div class="model">
       <div class="mock-stage">
+        <div class="studioTop">
+          <div class="poolNav" hidden>
+            <button class="prevArt" aria-label="Arte anterior" title="Arte anterior">‹</button>
+            <span class="artCount" aria-live="polite"></span>
+            <button class="nextArt" aria-label="Próxima arte" title="Próxima arte">›</button>
+          </div>
+          <button class="exitStudio">← Voltar ao Print Lab</button>
+        </div>
         <div class="mock-views"><button aria-pressed="true">Botton Único</button><button aria-pressed="false">Botton Duplo</button></div>
         <div class="viewport"><canvas width="1440" height="1080" tabindex="0" aria-label="Arraste cada botton para girar. Use Tab e as setas pelo teclado."></canvas>
           <button class="fullscreen" aria-label="Tela cheia" title="Tela cheia">⛶</button>
@@ -8990,6 +8998,8 @@ def _model_view():
         </div>
         <div class="controls playback">
           <button class="play">▶ Girar</button>
+          <select class="motionType" aria-label="Tipo de giro"><option value="full">Giro 360°</option><option value="swing">Vai e volta</option></select>
+          <label class="swingAmount"><input type="number" min="1" max="180" value="45" aria-label="Ângulo para cada lado">°</label>
           <label class="speedLabel">Velocidade
             <select class="speed" aria-label="Velocidade do giro">
               <option value="0.25">0,25×</option><option value="0.5">0,5×</option><option value="0.75">0,75×</option>
@@ -9080,8 +9090,17 @@ def _model_view():
     .model .setting{display:grid;gap:5px;min-width:0}
     .model .motions button,.model .formats button,.model .back{padding:8px 3px;font-size:12px}
     .model .motions span{display:block;font-size:24px;line-height:1.15;color:#9deaff}
-    .model{container-type:inline-size;--studio-height:clamp(420px,calc(100dvh - 205px),1060px);align-items:flex-start}
-    .model:fullscreen{--studio-height:calc(100dvh - 28px);width:100vw;height:100dvh;border-radius:0;overflow:auto}
+    .model{container-type:inline-size;--studio-height:clamp(420px,calc(100dvh - 146px),100dvh);align-items:flex-start}
+    .model .viewport:fullscreen{width:100vw;height:100dvh;border-radius:0;background:#080e18}
+    .model .viewport:fullscreen canvas{width:min(100vw,calc(100dvh * var(--aspect,1)));height:auto}
+    .model .studioTop,.model .poolNav{display:flex;align-items:center;gap:8px;justify-content:space-between}
+    .model .exitStudio{margin-left:auto}
+    .model .poolNav button{font-size:21px;padding:2px 11px}
+    .model .artCount{font-size:12px;color:#bcd0df}
+    .model .swingAmount input{width:55px;padding:6px 1px 6px 5px;background:#1c2d42;color:white;border:1px solid #435269;border-radius:8px}
+    .model .controls .motionType{font-size:12px;padding:7px}
+    .model .playback{min-height:34px}
+    @container(max-width: 500px){.model .studioTop button{font-size:12px;padding:6px}.model .poolNav{gap:4px}}
     .model .mock-stage{display:flex;flex-direction:column;height:var(--studio-height);gap:9px;flex:1 1 390px}
     .model .mock-tools{align-content:start;flex:0 1 282px;max-height:var(--studio-height);overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
     .model .viewport{position:relative;min-height:0;flex:1;display:flex;align-items:center;justify-content:center;background:#091320;border-radius:14px}
@@ -9091,7 +9110,7 @@ def _model_view():
     .controls{flex-wrap:wrap}
     .model .controls button,.model .speed{font-size:12px;padding:7px 9px}
     .model .linkPair{margin:0}
-    .model .playback{gap:12px}
+    .model .playback{gap:7px}
     .model .zoomRow{gap:3px}
     .model .resetZoom{min-width:58px;color:#83ecff}
     .model .play{min-width:80px}
@@ -9136,7 +9155,19 @@ def _model_view():
     .model small{display:block;font-size:12px;color:#bcd0df;line-height:1.4;margin-top:6px}
     .model small:empty{display:none}
     """,js=r"""
-    export default function({parentElement,data}){
+    export default function({parentElement,data,setTriggerValue}){
+      const registry=window.__atomicaStudios??=new Map();
+      const old=registry.get(data.session);
+      const resume=studio=>{
+        clearTimeout(studio.timer);
+        if(parentElement.querySelector('.model')!==studio.root)
+          parentElement.querySelector('.model')?.replaceWith(studio.root);
+        studio.load(data,setTriggerValue);
+        return ()=>{studio.timer=setTimeout(()=>{
+          registry.delete(data.session);studio.destroy();
+        },1500)};
+      };
+      if(old)return resume(old);
       const root=parentElement.querySelector('.model');
       const screen=root.querySelector('canvas'),ctx=screen.getContext('2d');
       function layer(w,h=w){const c=document.createElement('canvas');c.width=w;c.height=h;return c}
@@ -9408,17 +9439,55 @@ def _model_view():
       const uniform=k=>gl.getUniformLocation(program,k);
       const pivot=uniform('pivot'),displacement=uniform('displacement'),framing=uniform('framing');
       const group=[0,0];
-      const frameScale=()=>pair?.46:.68;
+      const frameScale=()=>pair?(data.square?.335:.435):.68;
       function angles(){return pair&&linked?group:poses[selected]}
       // O mesmo centro e a mesma profundidade são usados no desenho e na seleção.
       function centerOf(places){
         const [a,b]=places;
         return b?[(a[0]+b[0])/2,(a[1]+b[1])/2,a[2]]:a;
       }
+      // Testa planos de separação dos dois volumes antes da rotação do conjunto.
+      // A peça empurrada recua e se afasta na diagonal. Sem integração temporal:
+      // o mesmo ângulo sempre produz a mesma distância no vídeo e na prévia.
+      function contact(dx,dy){
+        const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+        const axes=poses.map(([yaw,pitch],i)=>{
+          const a=yaw+(!linked&&i===selected?spin:0),s=Math.sin(a),c=Math.cos(a),u=Math.sin(pitch),v=Math.cos(pitch);
+          return [[c,0,-s],[s*u,v,c*u],[s*v,-u,c*v]];
+        });
+        const gap=[dx,dy,-.48],length=Math.hypot(dx,dy);
+        const push=[dx/length,dy/length,-.86];
+        function extent(basis,n){
+          const x=Math.abs(dot(basis[0],n)),y=Math.abs(dot(basis[1],n)),z=dot(basis[2],n);
+          return (data.square?x+y:Math.hypot(x,y))+(z>0?.095:-.224)*z;
+        }
+        let travel=Infinity;
+        function plane(axis){
+          const size=Math.hypot(...axis);
+          if(size<1e-6)return;
+          const n=axis.map(v=>v/size);
+          if(dot(n,push)<0)for(let i=0;i<3;i++)n[i]*=-1;
+          const rate=dot(n,push);
+          if(rate<.001)return;
+          const need=extent(axes[0],n)+extent(axes[1],n.map(v=>-v))+.009-dot(gap,n);
+          travel=Math.min(travel,need/rate);
+        }
+        plane(gap);plane(push);
+        for(const basis of axes){
+          basis.forEach(plane);
+          const z=basis[2],p=dot(gap,z);
+          plane(gap.map((v,i)=>v-p*z[i]));
+        }
+        for(const a of axes[0])for(const b of axes[1])
+          plane([a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]);
+        return push.map(v=>v*Math.max(0,travel));
+      }
       function offsetOf(places,i){
         if(!pair)return [0,0,0];
         const [x,y,r]=centerOf(places);
-        return [(places[i][0]-x)/r,(y-places[i][1])/r,i?-.24:.24];
+        const [a,b]=places,delta=contact((b[0]-a[0])/r,(a[1]-b[1])/r);
+        const bias=linked?0:.16*Math.min(1,Math.abs(spin)*3,Math.abs(2*Math.PI-spin)*3)*(selected?-1:1);
+        return [(places[i][0]-x)/r,(y-places[i][1])/r,i?-.24:.24].map((v,k)=>v+delta[k]*((i?.5:-.5)+bias));
       }
       function projected(places,i){
         const [x,y,z]=offsetOf(places,i),[cx,cy,r]=centerOf(places);
@@ -9495,7 +9564,7 @@ def _model_view():
       }
 
       const viewZoom=$('.viewZoom');
-      const pan=$('.pan'),speed=$('.speed'),full=$('.fullscreen');
+      const viewport=$('.viewport'),pan=$('.pan'),speed=$('.speed'),full=$('.fullscreen');
       const offset=[0,0],states=new Map(),touches=new Map();
       let pinch=null,phase=0;
       function zoomTo(value){
@@ -9511,7 +9580,7 @@ def _model_view():
         draw();
       };
       function updateFull(){
-        const on=root.matches(':fullscreen');
+        const on=viewport.matches(':fullscreen');
         full.textContent=on?'⊡':'⛶';
         full.title=on?'Sair da tela cheia':'Tela cheia';
         full.setAttribute('aria-label',full.title);
@@ -9519,8 +9588,8 @@ def _model_view():
       document.addEventListener('fullscreenchange',updateFull);
       full.onclick=async()=>{
         try{
-          if(root.matches(':fullscreen'))await document.exitFullscreen();
-          else await root.requestFullscreen();
+          if(viewport.matches(':fullscreen'))await document.exitFullscreen();
+          else await viewport.requestFullscreen();
         }catch{status.textContent='Tela cheia indisponível neste navegador.'}
       };
       screen.onwheel=e=>{
@@ -9546,6 +9615,9 @@ def _model_view():
       const play=$('.play'),video=$('.video'),quality=$('.quality'),cancel=$('.cancel');
       let logo=null,corner=3,linked=false,moving=false,spin=0,started=0,anim=0,recording=false,aborted=false,disposed=false;
       let movement="full";
+      const kind=$('.motionType'),swing=$('.swingAmount input');
+      kind.onchange=()=>moves[Number(kind.value==='swing')].click();
+      swing.onchange=()=>{angle.value=swing.value||45;draw()};
       const formats=root.querySelectorAll('.formats button'),moves=root.querySelectorAll('.motions button');
       const fpsControl=$('.fps'),download=$('.download'),back=$('.back');
       function showExport(open){
@@ -9632,7 +9704,10 @@ def _model_view():
         for(const el of [logoSize,margin,opacity,angle,seconds]){
           el.previousElementSibling.textContent=el.value+(el===angle?'°':el===seconds?' s':'%');
         }
-        $('.angleRow').hidden=movement==='full';
+        kind.value=movement;
+        swing.disabled=$('.angleRow').hidden=movement==='full';
+        swing.max=swing.disabled?360:180;swing.value=swing.disabled?360:angle.value;
+        moves.forEach((el,k)=>el.setAttribute('aria-pressed',String(k===Number(movement==='swing'))));
         $('.motionNote').textContent=(pair?(linked?'As duas peças giram em torno do centro do conjunto. ':selected?'Gira a peça de trás. ':'Gira a peça da frente. '):'')+
           (6/Number(speed.value)).toLocaleString('pt-BR')+' s por '+(movement==='full'?'volta':'ciclo')+' · '+
           (seconds.value*speed.value/6).toLocaleString('pt-BR',{maximumFractionDigits:2})+(movement==='full'?' volta(s)':' ciclo(s)')+' no vídeo.';
@@ -9716,7 +9791,7 @@ def _model_view():
       function layout(w,h){
         const portrait=h>w*1.1;
         const dx=portrait?.36:.69,dy=portrait?.69:.34;
-        const r=Math.min(w/(2.35+(pair?2*dx:0)),h/(2.46+(pair?2*dy:0)))*(data.square?.88:1)*Number(viewZoom.value)/100;
+        const r=Math.min(w/(2.35+(pair?2*dx:0)),h/(2.46+(pair?2*dy:0)))*(data.square?(pair?.74:.88):1)*Number(viewZoom.value)/100;
         const cx=w*(.5+offset[0]),cy=h*(.5+offset[1]);
         return pair?[[cx-r*dx,cy+r*dy,r],[cx+r*dx,cy-r*dy,r]]:[[cx,cy,r]];
       }
@@ -9768,6 +9843,7 @@ def _model_view():
         if(screen.width!==Math.round(w*scale)||screen.height!==Math.round(h*scale)){
           screen.width=Math.round(w*scale);screen.height=Math.round(h*scale);
         }
+        screen.style.setProperty("--aspect",w/h);
         positions=layout(screen.width,screen.height);
         if(ready)scene(ctx,positions);
         buttons[0].setAttribute('aria-pressed',String(!pair));
@@ -9779,7 +9855,7 @@ def _model_view():
         for(const s of [strength,hue,shine,texture])s.previousElementSibling.textContent=s.value+'%';
         $('.help').textContent=pan.getAttribute('aria-pressed')==='true'?'Arraste para mover. Centralizar devolve o conjunto ao centro.':pair&&linked?'Arraste para girar o conjunto em um único eixo.':pair?'Arraste cada peça para girar. Ângulos aplicados '+(selected?'à peça de trás.':'à peça da frente.'):'Arraste para girar · Use a roda do mouse ou a pinça para ampliar.';
         if(!busy){
-          save.disabled=!ready||(bg.value==='photo'&&!photoBg);
+          save.disabled=loading||!ready||(bg.value==='photo'&&!photoBg);
           save.textContent='Baixar PNG · '+w+' × '+h;
           motionUI();
         }
@@ -9791,7 +9867,7 @@ def _model_view():
         if(i===0||i===1||i===4){
           if(i!==4){
             states.set(pair,{poses:poses.map(p=>p.slice()),group:group.slice(),offset:offset.slice(),
-              selected,linked,zoom:viewZoom.value,ratio:ratio.value,speed:speed.value});
+              selected,linked,zoom:viewZoom.value,ratio:ratio.value,speed:speed.value,movement,angle:angle.value});
             pair=i===1;
           }
           const state=i===4?null:states.get(pair);
@@ -9803,7 +9879,7 @@ def _model_view():
           selected=state?.selected||0;
           if(i!==4){
             linked=state?.linked||false;
-            if(state){ratio.value=state.ratio;speed.value=state.speed}
+            if(state){ratio.value=state.ratio;speed.value=state.speed;movement=state.movement;angle.value=state.angle}
           }
         }else rotate(selected,(selected&&!linked?Math.PI:0)+(i===2?-.31:0),i===2?-.744:-1.444);
         draw();
@@ -9872,8 +9948,30 @@ def _model_view():
         };
         photo.src=data.studio;
       }
-      const img=new Image();
-      img.onload=()=>{
+      let img,loading=false;
+      const prevButton=$('.prevArt'),next=$('.nextArt'),count=$('.artCount');
+      $('.exitStudio').onclick=()=>{if(!busy)setTriggerValue('navigate','close')};
+      function nav(){
+        const i=data.index||0,total=data.count||1;
+        $('.poolNav').hidden=total<2;
+        prevButton.disabled=loading||i===0;
+        next.disabled=loading||i>=total-1;
+        count.textContent=loading?'Carregando…':'Arte '+(i+1)+' de '+total;
+        count.title=data.name||'';
+      }
+      function step(d){
+        if(busy||loading)return;
+        loading=true;nav();draw();
+        setTriggerValue('navigate',data.index+d);
+      }
+      prevButton.onclick=()=>step(-1);next.onclick=()=>step(1);
+      function load(payload,trigger){
+        setTriggerValue=trigger;
+        data=payload;
+        loading=true;nav();draw();
+        if(img)img.onload=img.onerror=null;
+        img=new Image();
+        img.onload=()=>{
         // Evite que a filtragem da textura misture pixels da sangria oculta.
         const side=img.naturalWidth,half=side/2,tile=layer(side);
         const sampler=tile.getContext('2d');
@@ -9888,10 +9986,11 @@ def _model_view():
           rgba[j*side+i]=rgba[Math.floor(half+y*scale)*side+Math.floor(half+x*scale)];
         }
         sampler.putImageData(pixels,0,0);
-        upload(tex,tile);ready=true;draw();
+        upload(tex,tile);loading=false;nav();ready=true;draw();
       };
-      img.onerror=()=>status.textContent='Não foi possível abrir a textura da arte.';
+      img.onerror=()=>{loading=false;ready=false;nav();ctx.clearRect(0,0,screen.width,screen.height);status.textContent='Não foi possível abrir a textura da arte.';draw()};
       img.src=data.image;
+      }
       function rotate(i,x,y){
         const p=pair&&linked?group:poses[i];
         p[0]=x;p[1]=Math.max(-1.55,Math.min(1.55,y));
@@ -9944,23 +10043,54 @@ def _model_view():
             angles()[1]+.1*((e.key==='ArrowDown')-(e.key==='ArrowUp')));
         }
       };
-      draw();
-      return ()=>{disposed=aborted=true;document.removeEventListener('fullscreenchange',updateFull);stopMotion();photo.onload=null;cancelAnimationFrame(frame);img.onload=null;gl.deleteTexture(tex);gl.deleteBuffer(vb);gl.deleteBuffer(ib);gl.deleteProgram(program)};
+      const studioInstance={root,load,destroy:()=>{disposed=aborted=true;document.removeEventListener('fullscreenchange',updateFull);stopMotion();photo.onload=null;cancelAnimationFrame(frame);if(img)img.onload=img.onerror=null;gl.deleteTexture(tex);gl.deleteBuffer(vb);gl.deleteBuffer(ib);gl.deleteProgram(program)}};
+      registry.set(data.session,studioInstance);
+      return resume(studioInstance);
     }""")
 
 
-@st.dialog("Simulação 3D", width="large")
 def _show_model(spec, item, bg, mode, fill, blur, zoom, x, y, custom):
+    from uuid import uuid4
+    _studio_dialog(spec, item, bg, mode, fill, blur, zoom, x, y, custom, uuid4().hex)
+
+
+@st.dialog("Simulação 3D", width="large")
+def _studio_dialog(spec, item, bg, mode, fill, blur, zoom, x, y, custom, session):
+    key = "button_model_r21_" + session
+    target = _component_value(st.session_state.get(key), "navigate")
+    if target == "close":
+        st.rerun()
+    pool = st.session_state.get("artwork_items") or [item]
+    initial = next((i for i, entry in enumerate(pool) if entry["id"] == item["id"]), 0)
+    if isinstance(target, int) and 0 <= target < len(pool):
+        st.session_state["_studio_cursor"] = (session, target)
+    owner, cursor = st.session_state.get("_studio_cursor", (None, 0))
+    index = cursor if owner == session and 0 <= cursor < len(pool) else initial
+    if index != initial:
+        item = pool[index]
+        edit = item.get("edit", {})
+        label = edit.get("background_mode", "Cor sólida")
+        fill = _FILL_MODES.get(label, "color")
+        bg = edit.get("background", "#FFFFFF")
+        if fill == "blur":
+            bg = edit.get("blur_base_color", bg)
+        if label == "Sem preenchimento":
+            bg = "#FFFFFF"
+        mode, blur = edit.get("fit_basis_mode", "cut"), float(edit.get("blur_strength", .5))
+        zoom, x, y = (float(edit.get(k, v)) for k, v in (("zoom", 1), ("offset_x", 0), ("offset_y", 0)))
+        custom, _ = _custom_background_payload(edit)
     st.markdown("""
     <span class="atomica-studio-dialog" hidden></span>
     <style>
     div[role="dialog"]:has(.atomica-studio-dialog) {
-        width: min(96vw, 1720px) !important;
-        max-width: 96vw !important;
-        max-height: 97dvh !important;
-        margin: 1.5dvh auto !important;
+        width: 100vw !important;
+        height: 100dvh !important;
+        border-radius: 0 !important;
+        max-width: 100vw !important;
+        max-height: 100dvh !important;
+        margin: 0 auto !important;
     }
-    div[role="dialog"]:has(.atomica-studio-dialog) [data-testid="stVerticalBlock"] {gap: .4rem}
+    div[role="dialog"]:has(.atomica-studio-dialog) [data-testid="stVerticalBlock"] {gap: .1rem}
     </style>
     """, unsafe_allow_html=True)
     image = render_artwork(spec, load_image_preview(item["image_digest"], item["image"], max_side=2560),
@@ -9975,10 +10105,11 @@ def _show_model(spec, item, bg, mode, fill, blur, zoom, x, y, custom):
         path = Path(__file__).resolve().parent / "assets" / "studio-local.png"
         if path.is_file():
             studio = "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode()
-    _model_view()(data={"studio":studio,"image":"data:image/png;base64,"+base64.b64encode(buf.getvalue()).decode(),
+    _model_view()(data={"session":session, "index":index, "count":len(pool), "name":item.get("name",""),
+                        "studio":studio,"image":"data:image/png;base64,"+base64.b64encode(buf.getvalue()).decode(),
                         "face":min(1, spec.art/spec.cut), "fold":min(1,spec.fold/spec.cut), "square":spec.shape=="square"},
-                  key="button_model_r20")
-    st.caption(f"{spec.size:g} mm · Simulador r20 · O acabamento é ilustrativo e não altera os arquivos de impressão.")
+                  key=key, on_navigate_change=lambda: None)
+
 
 def main():
     st.set_page_config(
