@@ -8974,7 +8974,7 @@ def _autosave(settings, h):
 
 @st.cache_resource(show_spinner=False)
 def _model_view():
-    return st.components.v2.component("atomica_button_model_r18", html="""
+    return st.components.v2.component("atomica_button_model_r19", html="""
     <div class="model">
       <div class="mock-stage">
         <div class="mock-views"><button aria-pressed="true">Botton Único</button><button aria-pressed="false">Botton Duplo</button></div>
@@ -8984,7 +8984,7 @@ def _model_view():
         <small class="help"></small>
       </div>
       <div class="mock-tools">
-        <div class="tabs"><button aria-pressed="true">Visual</button><button>Logo</button><button>Giro</button></div><div class="panel visualPanel">
+        <div class="panel visualPanel">
         <div class="head">Acabamento <button class="foil" aria-pressed="false">Desativado</button></div>
         <select class="finish" aria-label="Efeito holográfico">
           <option value="0">Furta-cor</option>
@@ -9001,9 +9001,8 @@ def _model_view():
           <input aria-label="Escolher cor de fundo" type="color" value="#ffffff">
         </div>
         <input hidden type="file" accept="image/png,image/jpeg,image/webp" aria-label="Imagem de fundo">
-        </div>
-        <div class="panel brandPanel" hidden>
-          <div class="head">Logomarca</div>
+        <details class="branding"><summary>Logomarca</summary>
+        <div class="panel brandPanel">
           <input class="logoFile" type="file" aria-label="Carregar logomarca" accept="image/png,image/jpeg,image/webp">
           <small>Use um PNG transparente para manter o recorte.</small>
           <div class="corners" aria-label="Posição da logomarca">
@@ -9014,28 +9013,43 @@ def _model_view():
           <label>Margem <output></output><input type="range" class="margin" min="0" max="15" value="4"></label>
           <label>Opacidade <output></output><input type="range" class="opacity" min="5" max="100" value="100"></label>
           <button class="clearLogo" disabled>Remover logomarca</button>
-        </div>
-        <div class="panel motionPanel" hidden>
-          <div class="head">Movimento</div>
-          <select class="motion" aria-label="Movimento"><option value="full">Giro 360°</option><option value="swing">Vai e volta</option></select>
-          <label hidden class="angleRow">Ângulo para cada lado <output></output><input class="angle" type="range" min="1" max="180" value="45"></label>
-          <label>Duração <output></output><input class="seconds" type="range" min="1" max="30" value="6"></label>
-          <button class="play">▶ Prévia do giro</button>
-          <small class="motionNote"></small>
-          <select class="quality" aria-label="Qualidade do vídeo"><option value="1080">Full HD · 1080p</option><option value="720">HD · 720p</option></select>
-          <small class="videoInfo"></small>
-        </div>
-
+        </div></details>
         <div class="head">Enquadramento <button class="resetZoom" aria-label="Restaurar zoom">100%</button></div>
         <label class="zoomRow">Zoom <output></output><input type="range" class="viewZoom" min="40" max="200" value="100"></label>
+        <button class="download">↓ Baixar</button>
+        </div>
+        <div class="panel exportPanel" hidden>
+          <div class="head">Baixar <button class="back">← Voltar à edição</button></div>
+          <div class="formats" role="group" aria-label="Tipo de arquivo">
+            <button aria-pressed="true">Imagem PNG</button><button aria-pressed="false">Vídeo</button>
+          </div>
+          <label class="setting">Proporção
         <select class="ratio" aria-label="Proporção">
           <option value="4:3">4:3 · Paisagem</option><option value="1:1">1:1 · Quadrado</option>
           <option value="4:5">4:5 · Retrato</option><option value="9:16">9:16 · Stories</option>
           <option value="16:9">16:9 · Horizontal</option><option value="3:2">3:2 · Foto</option><option value="2:3">2:3 · Vertical</option>
         </select>
+          </label>
+        <div class="panel motionPanel" hidden>
+          <div class="head">Movimento</div>
+          <div class="motions" role="group" aria-label="Movimento">
+            <button aria-pressed="true"><span aria-hidden="true">↻</span>Giro 360°</button>
+            <button aria-pressed="false"><span aria-hidden="true">↔</span>Vai e volta</button>
+          </div>
+          <label hidden class="angleRow">Ângulo para cada lado <output></output><input class="angle" type="range" min="1" max="180" value="45"></label>
+          <label>Duração <output></output><input class="seconds" type="range" min="1" max="30" value="6"></label>
+          <button class="play">▶ Prévia do giro</button>
+          <small class="motionNote"></small>
+          <div class="settings"><label class="setting">Qualidade<select class="quality" aria-label="Qualidade do vídeo"><option value="1080">1080p</option><option value="720">720p</option></select>
+          </label><label class="setting">Fluidez<select class="fps"><option value="24">24 fps</option><option value="30">30 fps</option><option value="60">60 fps</option></select></label></div>
+          <small class="videoInfo"></small>
+        </div>
+
         <select class="resolution" aria-label="Resolução"><option value="1">Alta resolução</option><option value="0">Redes sociais</option></select>
         <button class="save" disabled>Baixar PNG</button>
-        <button class="video" hidden>Baixar vídeo</button><button class="cancel" hidden>Cancelar</button>
+        <button class="video" hidden>Baixar vídeo</button>
+        </div>
+        <button class="cancel" hidden>Cancelar</button>
         <small role="status"></small>
       </div>
     </div>""",
@@ -9043,9 +9057,20 @@ def _model_view():
     .model {background:#0d1827;color:#f5f8fc;border-radius:18px;font:500 13px system-ui;display:flex;flex-wrap:wrap;align-items:center;gap:14px;padding:14px;color-scheme:dark}
     .model [hidden]{display:none!important}
     .model .panel{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
-    .model .tabs,.model .corners{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
-    .model .corners{grid-template-columns:1fr 1fr}
-    .model .corners button,.model .tabs button{padding:7px 3px;font-size:12px}
+    .model .settings,.model .formats,.model .motions,.model .corners{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+    .model .setting{display:grid;gap:5px;min-width:0}
+    .model .motions button,.model .formats button,.model .back{padding:8px 3px;font-size:12px}
+    .model .motions span{display:block;font-size:24px;line-height:1.15;color:#9deaff}
+    .model .branding{border-top:1px solid #34465b;padding:8px 0 2px}
+    .model summary{font-weight:700;cursor:pointer}
+    .model .brandPanel{padding-top:10px}
+    .model .download{background:#c51268;padding:11px 4px;font-size:15px}
+    .model .exportPanel{gap:10px}
+    .model .play{color:#a2f1ff;border-color:#268aa5}
+    .model .motionPanel small{margin:0}
+    .model .exportPanel .head{font-size:17px}
+    .model .exportPanel .head button{padding:6px 9px}
+    .model .corners button{padding:7px 3px;font-size:12px}
     .model .video{background:#c51268;padding:11px 4px}
     .linkPair{margin-top:7px}
     .model * {box-sizing:border-box}
@@ -9200,21 +9225,15 @@ def _model_view():
           }else if(mat.x<2.5){
             float ao=mat.y;
             vec2 pos=mat2(.997,.078,-.078,.997)*vec2(-local.x-.016,local.y-.12);
-            if(mat.x>2.32){
-              vec2 notch=abs(pos-vec2(.425,.047))-vec2(.144,.044);
-              float gap=length(max(notch,0.))+min(max(notch.x,notch.y),0.)-.006;
-              if(gap<0.)discard;
-              ao*=.81+.19*smoothstep(0.,.014,gap);
-            }else if(mat.x>2.15){
-              if(pos.y>-.032&&pos.y<.057&&((pos.x>-.116&&pos.x<.234)||(pos.x>.257&&pos.x<.53)))discard;
+            if(mat.x>2.15){
               ao*=1.-.28*exp(-length(max(abs(pos-vec2(-.46,.014))-vec2(.13,.088),vec2(0.)))*22.);
               ao*=1.-.18*exp(-abs(pos.y-.05)*47.);
             }else if(mat.x>2.05&&abs(pos.y)<.068)ao*=.54+.42*smoothstep(-.012,.044,pos.y);
             if(mat.x<1.5){
               vec2 p=vec2(-local.x-.016,local.y-.12);
               vec2 q=mat2(.997,.078,-.078,.997)*p;
-              float dist=length(max(abs(q-vec2(.038,-.065))-vec2(.59,.125),vec2(0.)));
-              ao*=1.-.42*exp(-dist*18.);
+              float dist=length(max(abs(q-vec2(.012,-.018))-vec2(.606,.134),vec2(0.)));
+              ao*=1.-.27*exp(-dist*29.);
               ao*=1.-.20*exp(-length(max(abs(q)-vec2(.59,.102),vec2(0.)))*52.);
             }
             color=vec3(1.,.988,.966)*ao*(.61+.23*f+.235*light)+.19*shine;
@@ -9295,16 +9314,21 @@ def _model_view():
           });
         }
       }
-      // Placa com dois rasgos para o retorno do arame.
-      box(0,0,.069,1.265,.296,.042,.021,2.1);
-      box(0,.014,.092,1.255,.268,.058,.027,2.2);
-      box(-.499,-.008,.132,.223,.189,.062,.021);
-      box(-.503,.064,.178,.268,.217,.089,.044);
-      // Fecho em C com uma única peça superior e apoios por baixo.
-      box(.492,.037,.16,.27,.249,.102,.045,2.4);
-      box(.505,-.044,.143,.214,.065,.065,.026);
-      box(.593,.036,.144,.05,.19,.073,.021);
-      box(.499,.124,.144,.191,.04,.066,.018);
+      // Sapata embutida no verso (z=.052). As paredes dos rasgos e do
+      // fecho são sólidas, inclusive quando vistas de lado.
+      box(0,0,.062,1.266,.294,.054,.016,2.1);
+      box(0,-.081,.092,1.25,.111,.052,.013,2.2);
+      box(0,.101,.093,1.25,.099,.052,.013,2.2);
+      box(-.37,.01,.091,.508,.148,.054,.012,2.2);
+      box(.246,.01,.091,.026,.139,.054,.005,2.2);
+      box(.576,.01,.091,.098,.144,.054,.012,2.2);
+      // Apoio esquerdo entra na placa e recebe o pino.
+      box(-.496,.005,.121,.235,.213,.093,.021);
+      box(-.503,.06,.17,.268,.217,.103,.043);
+      // Fecho em C. As duas abas e a coluna se sobrepõem à sapata.
+      box(.492,-.043,.149,.268,.094,.123,.023);
+      box(.496,.127,.148,.258,.072,.121,.021);
+      box(.597,.04,.15,.064,.218,.125,.022);
       const wire=[[-.49,.071,.175],[.335,.071,.175],[.415,.071,.175]];
       for(let i=0;i<=40;i++){
         const a=pi*i/40;
@@ -9433,18 +9457,35 @@ def _model_view():
       viewZoom.oninput=queue;
       $('.resetZoom').onclick=()=>{viewZoom.value=100;draw()};
       const logoInput=$('.logoFile'),logoSize=$('.logoSize'),margin=$('.margin'),opacity=$('.opacity');
-      const linkPair=$('.linkPair'),motion=$('.motion'),angle=$('.angle'),seconds=$('.seconds');
+      const linkPair=$('.linkPair'),angle=$('.angle'),seconds=$('.seconds');
       const play=$('.play'),video=$('.video'),quality=$('.quality'),cancel=$('.cancel');
       let logo=null,corner=3,linked=false,moving=false,spin=0,started=0,anim=0,recording=false,aborted=false,disposed=false;
-      const tabs=root.querySelectorAll('.tabs button');
-      tabs.forEach((tab,i)=>tab.onclick=()=>{
-        if(recording)return;
+      let movement="full";
+      const formats=root.querySelectorAll('.formats button'),moves=root.querySelectorAll('.motions button');
+      const fpsControl=$('.fps'),download=$('.download'),back=$('.back');
+      function showExport(open){
+        if(busy)return;
         stopMotion();
-        tabs.forEach((b,k)=>b.setAttribute('aria-pressed',String(i===k)));
-        root.querySelectorAll('.panel').forEach((p,k)=>p.hidden=i!==k);
-        const movie=i===2;
-        save.hidden=resolution.hidden=movie;video.hidden=!movie;
+        $('.visualPanel').hidden=open;
+        $('.exportPanel').hidden=!open;
         status.textContent='';draw();
+        (open?back:download).focus({preventScroll:true});
+      }
+      download.onclick=()=>showExport(true);
+      back.onclick=()=>showExport(false);
+      formats.forEach((tab,i)=>tab.onclick=()=>{
+        if(busy)return;
+        stopMotion();
+        formats.forEach((b,k)=>b.setAttribute('aria-pressed',String(i===k)));
+        const movie=i===1;
+        save.hidden=resolution.hidden=movie;
+        video.hidden=$('.motionPanel').hidden=!movie;
+        status.textContent='';draw();
+      });
+      moves.forEach((b,i)=>b.onclick=()=>{
+        movement=i?'swing':'full';
+        moves.forEach((el,k)=>el.setAttribute('aria-pressed',String(i===k)));
+        started=performance.now();spin=0;status.textContent='';draw();
       });
       logoInput.onchange=()=>{
         const f=logoInput.files[0];if(!f)return;
@@ -9471,7 +9512,7 @@ def _model_view():
         target.restore();
       }
       function turn(t){
-        return motion.value==='full'?t*2*Math.PI:Math.sin(t*2*Math.PI)*angle.value*Math.PI/180;
+        return movement==='full'?t*2*Math.PI:Math.sin(t*2*Math.PI)*angle.value*Math.PI/180;
       }
       function tick(now){
         if(!moving||disposed)return;
@@ -9487,7 +9528,7 @@ def _model_view():
         moving=true;started=performance.now();play.textContent='■ Parar prévia';anim=requestAnimationFrame(tick);
       };
       linkPair.onclick=()=>{stopMotion();linked=!linked;draw()};
-      for(const el of [motion,seconds,angle,quality])el.oninput=()=>{started=performance.now();draw()};
+      for(const el of [seconds,angle,quality,fpsControl])el.oninput=()=>{started=performance.now();draw()};
       function dimensions(){
         const [a,b]=ratio.value.split(':').map(Number);
         const short=Number(quality.value);
@@ -9501,15 +9542,15 @@ def _model_view():
         for(const el of [logoSize,margin,opacity,angle,seconds,viewZoom]){
           el.previousElementSibling.textContent=el.value+(el===angle?'°':el===seconds?' s':'%');
         }
-        $('.angleRow').hidden=motion.value==='full';
+        $('.angleRow').hidden=movement==='full';
         $('.motionNote').textContent=(pair?(linked?'As duas peças giram em torno do centro do conjunto. ':selected?'Gira a peça de trás. ':'Gira a peça da frente. '):'')+
-          (motion.value==='full'?'Uma volta completa por vídeo.':'Oscila a partir da posição atual e retorna ao início.');
-        $('.videoInfo').textContent=dimensions().join(' × ')+' px · 24 fps · até 30 s'+(bg.value==='alpha'?' · O vídeo usa fundo branco.':'');
-        video.disabled=play.disabled=save.disabled=save.disabled||(logoInput.files.length>0&&!logo);
+          (movement==='full'?'Uma volta completa por vídeo.':'Oscila a partir da posição atual e retorna ao início.');
+        $('.videoInfo').textContent=dimensions().join(' × ')+' px · '+fpsControl.value+' fps · até 30 s'+(bg.value==='alpha'?' · O vídeo usa fundo branco.':'');
+        download.disabled=video.disabled=play.disabled=save.disabled=save.disabled||(logoInput.files.length>0&&!logo);
       }
       async function supportedCodec(width,height,fps){
         if(!window.VideoEncoder||!window.VideoFrame)throw Error('codec');
-        for(const codec of ['avc1.420028','vp8']){
+        for(const codec of [fps>30?'avc1.42002a':'avc1.420028','vp8']){
           const config={codec,width,height,bitrate:width*height>1100000?10500000:6500000,framerate:fps,latencyMode:'realtime'};
           if(codec!=='vp8')config.avc={format:'avc'};
           try{if((await VideoEncoder.isConfigSupported(config)).supported)return config}catch{}
@@ -9520,10 +9561,10 @@ def _model_view():
       video.onclick=async()=>{
         if(busy||!ready)return;
         stopMotion();draw();busy=recording=true;aborted=false;
-        const [w,h]=dimensions(),fps=24,count=fps*Math.min(30,Math.max(1,Math.round(+seconds.value)));
+        const [w,h]=dimensions(),fps=Number(fpsControl.value),count=fps*Math.min(30,Math.max(1,Math.round(+seconds.value)));
         const normal=canvas.width,samples=[];
         let encoder,description,failure;
-        root.querySelectorAll('.mock-stage,.panel,.tabs,.ratio,.video,.zoomRow,.resetZoom').forEach(el=>el.inert=true);
+        root.querySelectorAll('.mock-stage,.exportPanel').forEach(el=>el.inert=true);
         video.disabled=true;cancel.hidden=false;status.textContent='Preparando vídeo…';
         try{
           const config=await supportedCodec(w,h,fps),avc=config.codec!=='vp8';
@@ -9569,7 +9610,7 @@ def _model_view():
           if(!disposed){
             if(aborted)status.textContent='Exportação cancelada.';
             cancel.hidden=true;spin=0;busy=recording=false;
-            root.querySelectorAll('.mock-stage,.panel,.tabs,.ratio,.video,.zoomRow,.resetZoom').forEach(el=>el.inert=false);
+            root.querySelectorAll('.mock-stage,.exportPanel').forEach(el=>el.inert=false);
             canvas.width=canvas.height=normal;gl.viewport(0,0,normal,normal);draw();
           }
         }
@@ -9692,7 +9733,7 @@ def _model_view():
       }
       save.onclick=async()=>{
         if(!ready||busy)return;
-        busy=true;save.disabled=true;save.textContent='Preparando PNG…';status.textContent='';
+        busy=true;$('.exportPanel').inert=true;save.disabled=true;save.textContent='Preparando PNG…';status.textContent='';
         try{
           const out=exportFrame();
           const blob=await new Promise(resolve=>out.toBlob(resolve,'image/png'));
@@ -9702,7 +9743,7 @@ def _model_view():
           document.body.appendChild(link);link.click();link.remove();
           setTimeout(()=>URL.revokeObjectURL(url),60000);
         }catch(e){status.textContent='Não foi possível gerar o PNG. Tente uma resolução menor.'}
-        finally{busy=false;draw()}
+        finally{busy=false;$('.exportPanel').inert=false;draw()}
       };
       function upload(texture,image){
         gl.bindTexture(gl.TEXTURE_2D,texture);
@@ -9795,8 +9836,8 @@ def _show_model(spec, item, bg, mode, fill, blur, zoom, x, y, custom):
             studio = "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode()
     _model_view()(data={"studio":studio,"image":"data:image/png;base64,"+base64.b64encode(buf.getvalue()).decode(),
                         "face":min(1, spec.art/spec.cut), "fold":min(1,spec.fold/spec.cut), "square":spec.shape=="square"},
-                  key="button_model_r18")
-    st.caption(f"{spec.size:g} mm · Simulador r18 · O acabamento é ilustrativo e não altera os arquivos de impressão.")
+                  key="button_model_r19")
+    st.caption(f"{spec.size:g} mm · Simulador r19 · O acabamento é ilustrativo e não altera os arquivos de impressão.")
 
 def main():
     st.set_page_config(
@@ -11763,7 +11804,7 @@ def main():
                             on_click=_step_history, args=("past",), use_container_width=True)
                 redo.button("↷ Refazer", key="redo_edit", help="Ctrl+Y ou Ctrl+Shift+Z", disabled=not history["future"],
                             on_click=_step_history, args=("future",), use_container_width=True)
-                if view.button("Ver em 3D", help="Simulador 3D · Logomarca, zoom e vídeo · r18", key="model_edit", disabled=selected_item is None, use_container_width=True):
+                if view.button("Ver em 3D", help="Simulador 3D · Logomarca, zoom e vídeo · r19", key="model_edit", disabled=selected_item is None, use_container_width=True):
                     _show_model(spec, selected_item, bg, fit_mode, background_mode, blur_mm, zoom, off_x, off_y,
                                 custom_background_bytes if has_custom_background else None)
                 _history_keys()(key="edit_keys", height=1, on_move_change=_key_move,
