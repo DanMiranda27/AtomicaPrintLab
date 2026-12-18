@@ -1564,7 +1564,13 @@ def _repair_white_ring(layer, radius):
             # Elimine também pixels mistos da reamostragem, inclusive
             # nos trechos onde a roupa escura toca o limite do disco.
             narrow = r >= radius-max(2.1, .0045*radius)
-            use |= narrow & (ref[:, 3] >= 250) & (delta.mean(1) > 2)
+            # O filtro de redução também escurece a linha vizinha ao branco.
+            # Confirme a cor no interior antes de substituir tons escuros.
+            f2 = (radius-depth-2.5)/r
+            prior = src[(c+axis[y]*f2).astype(int), (c+axis[x]*f2).astype(int)]
+            flat = (abs(prior[:, :3]-ref[:, :3]).max(1) <= 9) & (prior[:, 3] >= 250)
+            shadow = flat & (delta.max(1) <= 4) & (delta.min(1) >= -52)
+            use |= (ref[:, 3] >= 250) & ((narrow & (delta.mean(1) > 2)) | shadow)
         if use.any():
             strip = src[row:row+96].copy()
             strip[y[use]-row, x[use]] = ref[use]
@@ -1741,7 +1747,8 @@ def _extend_art_edge(image, shape, radius, mode):
     for top in range(0, n, 96):
         x, y = np.broadcast_arrays(axis, axis[top:top+96, None])
         d = np.maximum(abs(x), abs(y)) if square else np.hypot(x, y)
-        ring = (d > radius) & (d <= center + 1)
+        blend = mode == "gradient" and not square
+        ring = (d > radius-(.5 if blend else 0)) & (d <= center + 1)
         x, y, d = x[ring], y[ring], d[ring]
         if mode == "mirror":
             if square:
@@ -1756,6 +1763,13 @@ def _extend_art_edge(image, shape, radius, mode):
             index = np.minimum(position.astype(int), 3)
             t = (position-index)[:, None]
             colors = np.rint(stops[index]+(stops[index+1]-stops[index])*t)
+        if blend:
+            seam = d < radius+.5
+            weight = (d[seam]-radius+.5)[:, None]
+            # Interpolar só o pixel atravessado pela circunferência.
+            f = (radius-1)/d[seam]
+            inner = sample(x[seam]*f, y[seam]*f)[:, :3]
+            colors[seam] = np.rint(inner*(1-weight)+colors[seam]*weight)
         dst[top:top+96, :, :3][ring] = colors
     return Image.fromarray(dst)
 
@@ -5790,7 +5804,7 @@ def get_image_editor_component():
         }
         function drawFringe(g, view, rect, source, fit) {
           const cfg=getCfg(), circle=cfg.visible_fit?.detected_circle;
-          if (cfg.shape!=='circle' || !circle?.alpha_circle || circle.trimmed_outline) return;
+          if (cfg.shape!=='circle' || !circle || circle.trimmed_outline) return;
           const guide=(fit?cfg.art:cfg.cut)*view.ppm/2, c=side/2;
           const size=(fit?Math.max(rect.w,rect.h):Math.min(rect.w,rect.h));
           const r=size/(fit?circle.circle:circle.cut)/2;
@@ -5806,7 +5820,8 @@ def get_image_editor_component():
           g=layer.getContext('2d',{willReadFrequently:true});
           // Só a franja transparente recebe uma camada de apoio.
           const band=Math.max(3,r*.02), f=1+(band+1)/r;
-          if (!shifted) {
+          if (!circle.alpha_circle && shifted) return;
+          if (!shifted && circle.alpha_circle) {
           g.save();
           g.beginPath();
           g.arc(c,c,r+1,0,2*Math.PI);
@@ -5837,6 +5852,16 @@ def get_image_editor_component():
               };
               const p=sample(rim+1), q=sample(rim*1.5+1), v=sample(2*rim+1);
               const cur=[input[pos],input[pos+1],input[pos+2]];
+              if(!circle.alpha_circle) {
+                const depth=Math.max(2.5,r*.011);
+                if(d>=r-depth && d<=r+1.5){
+                  const a=sample(depth+.75), b=sample(depth+2.5);
+                  if(a && b && (diff(a,b)<=9 || Math.min(...cur)>195 || d>=r-2)){
+                    dest.set(a,pos);dest[pos+3]=255;
+                  }
+                }
+                continue;
+              }
               if(solid && d>=r-rim && p && diff(p,bg)<=10 && diff(cur,bg)<=40) {
                 dest.set(bg,pos); if(!shifted) dest[pos+3]=255; continue;
               }
@@ -6022,7 +6047,8 @@ def get_image_editor_component():
             for (let col=0;col<n;col++) {
               const x = col+.5-c, ax = Math.abs(x);
               const d = square ? Math.max(ax,ay) : Math.sqrt(x*x+y*y);
-              if (d<=radius || d>cut+1) continue;
+              const blend=mode==='gradient'&&!square;
+              if (d<=radius-(blend?.5:0) || d>cut+1) continue;
               const dest = 4*(row*n+col);
               if (mode==='mirror') {
                 const f = (2*radius-d)/d;
@@ -6032,7 +6058,9 @@ def get_image_editor_component():
               } else {
                 const position=Math.max(0,Math.min(4,2.5*((x*dx+y*dy)/(cut*span))+2));
                 const k=Math.min(3,Math.floor(position)), t=position-k;
-                for(let j=0;j<3;j++) src[dest+j]=stops[k][j]+(stops[k+1][j]-stops[k][j])*t;
+                const weight=blend?Math.min(1,d-radius+.5):1;
+                const p=weight<1?idx(x*(radius-1)/d,y*(radius-1)/d):dest;
+                for(let j=0;j<3;j++) src[dest+j]=input[p+j]*(1-weight)+weight*(stops[k][j]+(stops[k+1][j]-stops[k][j])*t);
               }
             }
           }
@@ -8946,7 +8974,7 @@ def _autosave(settings, h):
 
 @st.cache_resource(show_spinner=False)
 def _model_view():
-    return st.components.v2.component("atomica_button_model_r17", html="""
+    return st.components.v2.component("atomica_button_model_r18", html="""
     <div class="model">
       <div class="mock-stage">
         <div class="mock-views"><button aria-pressed="true">Botton Único</button><button aria-pressed="false">Botton Duplo</button></div>
@@ -9083,7 +9111,7 @@ def _model_view():
         const s=gl.createShader(type);gl.shaderSource(s,source);gl.compileShader(s);
         gl.attachShader(program,s);gl.deleteShader(s);
       }
-      shader(gl.VERTEX_SHADER,'attribute vec3 p,n;attribute vec2 uv;uniform vec2 tilt;attribute vec2 material;varying vec3 norm,local;varying vec2 tex,mat;void main(){vec2 c=cos(tilt),s=sin(tilt);mat3 r=mat3(c.x,0.,-s.x,0.,1.,0.,s.x,0.,c.x)*mat3(1.,0.,0.,0.,c.y,s.y,0.,-s.y,c.y);vec3 v=r*p;local=p;mat=material;norm=r*n;tex=uv;gl_Position=vec4(v.x*.68,v.y*.68,-v.z*.45,1.-v.z*.054);}');
+      shader(gl.VERTEX_SHADER,'attribute vec3 p,n;attribute vec2 uv;uniform vec2 tilt,pivot;uniform vec3 displacement;uniform float framing;attribute vec2 material;varying vec3 norm,local;varying vec2 tex,mat;void main(){vec2 c=cos(tilt),s=sin(tilt);mat3 r=mat3(c.x,0.,-s.x,0.,1.,0.,s.x,0.,c.x)*mat3(1.,0.,0.,0.,c.y,s.y,0.,-s.y,c.y);c=cos(pivot);s=sin(pivot);mat3 groupRot=mat3(c.x,0.,-s.x,0.,1.,0.,s.x,0.,c.x)*mat3(1.,0.,0.,0.,c.y,s.y,0.,-s.y,c.y);vec3 v=groupRot*(r*p+displacement);local=p;mat=material;norm=groupRot*r*n;tex=uv;gl_Position=vec4(v.xy*framing,-v.z*.35,1.-v.z*.054);}');
       shader(gl.FRAGMENT_SHADER,`
         precision highp float;
         varying vec3 norm,local;
@@ -9313,6 +9341,26 @@ def _model_view():
       const foil=$('.foil'),save=$('.save'),bg=$('.bg'),color=$('[type=color]'),file=$('[type=file]');
       const status=$('[role=status]'),ratio=$('.ratio'),resolution=$('.resolution');
       const uniform=k=>gl.getUniformLocation(program,k);
+      const pivot=uniform('pivot'),displacement=uniform('displacement'),framing=uniform('framing');
+      const group=[0,0];
+      const frameScale=()=>pair?.46:.68;
+      function angles(){return pair&&linked?group:poses[selected]}
+      // O mesmo centro e a mesma profundidade são usados no desenho e na seleção.
+      function centerOf(places){
+        const [a,b]=places;
+        return b?[(a[0]+b[0])/2,(a[1]+b[1])/2,a[2]]:a;
+      }
+      function offsetOf(places,i){
+        if(!pair)return [0,0,0];
+        const [x,y,r]=centerOf(places);
+        return [(places[i][0]-x)/r,(y-places[i][1])/r,i?-.24:.24];
+      }
+      function projected(places,i){
+        const [x,y,z]=offsetOf(places,i),[cx,cy,r]=centerOf(places);
+        const [a,b]=group,depth=y*Math.sin(b)+z*Math.cos(b);
+        const scale=r/(1-.054*(depth*Math.cos(a)-x*Math.sin(a)));
+        return [cx+scale*(x*Math.cos(a)+depth*Math.sin(a)),cy-scale*(y*Math.cos(b)-z*Math.sin(b))];
+      }
       const gloss=uniform('gloss'),rough=uniform('rough'),phaseShift=uniform('phaseShift');
       const finish=$('.finish'),finishId=uniform('finish'),texel=uniform('texel');
       gl.uniform1f(uniform('faceRatio'),data.face);
@@ -9438,7 +9486,7 @@ def _model_view():
         if(moving){stopMotion();draw();return}
         moving=true;started=performance.now();play.textContent='■ Parar prévia';anim=requestAnimationFrame(tick);
       };
-      linkPair.onclick=()=>{linked=!linked;draw()};
+      linkPair.onclick=()=>{stopMotion();linked=!linked;draw()};
       for(const el of [motion,seconds,angle,quality])el.oninput=()=>{started=performance.now();draw()};
       function dimensions(){
         const [a,b]=ratio.value.split(':').map(Number);
@@ -9454,7 +9502,7 @@ def _model_view():
           el.previousElementSibling.textContent=el.value+(el===angle?'°':el===seconds?' s':'%');
         }
         $('.angleRow').hidden=motion.value==='full';
-        $('.motionNote').textContent=(pair?(linked?'As duas peças giram juntas. ':selected?'Gira a peça de trás. ':'Gira a peça da frente. '):'')+
+        $('.motionNote').textContent=(pair?(linked?'As duas peças giram em torno do centro do conjunto. ':selected?'Gira a peça de trás. ':'Gira a peça da frente. '):'')+
           (motion.value==='full'?'Uma volta completa por vídeo.':'Oscila a partir da posição atual e retorna ao início.');
         $('.videoInfo').textContent=dimensions().join(' × ')+' px · 24 fps · até 30 s'+(bg.value==='alpha'?' · O vídeo usa fundo branco.':'');
         video.disabled=play.disabled=save.disabled=save.disabled||(logoInput.files.length>0&&!logo);
@@ -9480,7 +9528,7 @@ def _model_view():
         try{
           const config=await supportedCodec(w,h,fps),avc=config.codec!=='vp8';
           const out=layer(w,h),target=out.getContext('2d',{alpha:false}),places=layout(w,h);
-          const side=Math.min(2560,gl.getParameter(gl.MAX_RENDERBUFFER_SIZE),Math.ceil(2*places[0][2]/.68));
+          const side=Math.min(2560,gl.getParameter(gl.MAX_RENDERBUFFER_SIZE),Math.ceil(2*places[0][2]/frameScale()));
           canvas.width=canvas.height=side;gl.viewport(0,0,side,side);
           encoder=new VideoEncoder({output:(chunk,metadata)=>{
             if(metadata?.decoderConfig?.description)description=new Uint8Array(metadata.decoderConfig.description);
@@ -9540,19 +9588,26 @@ def _model_view():
         const cx=w/2,cy=h/2-.055*r;
         return pair?[[cx-r*dx,cy+r*dy,r],[cx+r*dx,cy-r*dy,r]]:[[cx,cy,r]];
       }
-      function paint(target,index,place){
-        const [cx,cy,r]=place;
+      function paint(target,places){
+        const [cx,cy,r]=centerOf(places);
         gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-        const [yaw,pitch]=poses[index]; gl.uniform2f(tilt,yaw+((linked||index===selected)?spin:0),pitch);
+        gl.uniform2f(pivot,pair?group[0]+(linked?spin:0):0,pair?group[1]:0);
+        gl.uniform1f(framing,frameScale());
         gl.uniform1f(finishId,Number(finish.value));
-        gl.uniform1f(texel,1/(canvas.width*.68));
+        gl.uniform1f(texel,1/(canvas.width*frameScale()));
         gl.uniform1f(film,holo?strength.value/65:0);
         gl.uniform1f(phaseShift,hue.value*2*Math.PI/100);
         gl.uniform1f(gloss,shine.value/60);
         gl.uniform1f(rough,texture.value/100);
         gl.bindTexture(gl.TEXTURE_2D,tex);
-        gl.drawElements(gl.TRIANGLES,indices.length,gl.UNSIGNED_SHORT,0);
-        const w=r/.68;
+        // Duas malhas no mesmo buffer de profundidade, inclusive na meia-volta.
+        for(let index=0;index<places.length;index++){
+          const [yaw,pitch]=poses[index];
+          gl.uniform2f(tilt,yaw+((!pair||!linked)&&index===selected?spin:0),pitch);
+          gl.uniform3f(displacement,...offsetOf(places,index));
+          gl.drawElements(gl.TRIANGLES,indices.length,gl.UNSIGNED_SHORT,0);
+        }
+        const w=r/frameScale();
         target.save();
         target.shadowColor='#26180da6';target.shadowBlur=r*.115;target.shadowOffsetX=r*.088;target.shadowOffsetY=r*.14;
         target.drawImage(canvas,cx-w,cy-w,2*w,2*w);
@@ -9572,8 +9627,7 @@ def _model_view():
           const sw=source.width*scale,sh=source.height*scale;
           target.drawImage(source,(w-sw)/2,(h-sh)/2,sw,sh);
         }
-        if(pair)paint(target,1,places[1]);
-        paint(target,0,places[0]);
+        paint(target,places);
         watermark(target,w,h);
       }
       function draw(){
@@ -9591,7 +9645,7 @@ def _model_view():
         strength.disabled=hue.disabled=!holo;
         file.hidden=bg.value!=='photo';
         for(const s of [strength,hue,shine,texture])s.previousElementSibling.textContent=s.value+'%';
-        $('.help').textContent=pair&&linked?'Arraste qualquer peça para girar as duas.':pair?'Arraste cada peça para girar. Ângulos aplicados '+(selected?'à peça de trás.':'à peça da frente.'):'Arraste para girar ou use as setas.';
+        $('.help').textContent=pair&&linked?'Arraste para girar o conjunto em um único eixo.':pair?'Arraste cada peça para girar. Ângulos aplicados '+(selected?'à peça de trás.':'à peça da frente.'):'Arraste para girar ou use as setas.';
         if(!busy){
           save.disabled=!ready||(bg.value==='photo'&&!photoBg);
           save.textContent='Baixar PNG · '+w+' × '+h;
@@ -9604,8 +9658,8 @@ def _model_view():
         stopMotion();
         if(i===0||i===1||i===4){
           if(i!==4)pair=i===1;
-          selected=0;poses[0]=[0,0];poses[1]=[Math.PI+.018,-.095];
-        }else rotate(selected,(selected?Math.PI:0)+(i===2?-.31:0),i===2?-.744:-1.444);
+          group[0]=group[1]=0;selected=0;poses[0]=[0,0];poses[1]=[Math.PI+.018,-.095];
+        }else rotate(selected,(selected&&!linked?Math.PI:0)+(i===2?-.31:0),i===2?-.744:-1.444);
         draw();
       }
       buttons.forEach((b,i)=>b.onclick=()=>preset(i));
@@ -9624,7 +9678,7 @@ def _model_view():
       };
       function exportFrame(){
         const [w,h]=sizes(),out=layer(w,h),places=layout(w,h);
-        const side=Math.min(4096,gl.getParameter(gl.MAX_RENDERBUFFER_SIZE),Math.ceil(2*places[0][2]/.68));
+        const side=Math.min(4096,gl.getParameter(gl.MAX_RENDERBUFFER_SIZE),Math.ceil(2*places[0][2]/frameScale()));
         const normal=canvas.width;
         try{
           canvas.width=canvas.height=side;
@@ -9693,19 +9747,17 @@ def _model_view():
       img.onerror=()=>status.textContent='Não foi possível abrir a textura da arte.';
       img.src=data.image;
       function rotate(i,x,y){
-        if(pair&&linked){
-          const dx=x-poses[i][0],dy=Math.max(-1.55-Math.min(poses[0][1],poses[1][1]),Math.min(1.55-Math.max(poses[0][1],poses[1][1]),y-poses[i][1]));
-          for(const p of poses){p[0]+=dx;p[1]+=dy}
-        }else poses[i]=[x,Math.max(-1.55,Math.min(1.55,y))];
+        const p=pair&&linked?group:poses[i];
+        p[0]=x;p[1]=Math.max(-1.55,Math.min(1.55,y));
         queue();
       }
       screen.onpointerdown=e=>{
         if(recording)return;stopMotion();
         const box=screen.getBoundingClientRect(),px=(e.clientX-box.left)*screen.width/box.width,py=(e.clientY-box.top)*screen.height/box.height;
         const dist=([a,b])=>Math.hypot(px-a,py-b);
-        selected=pair&&dist(positions[1])<dist(positions[0])?1:0;
+        selected=pair&&dist(projected(positions,1))<dist(projected(positions,0))?1:0;
         screen.setPointerCapture(e.pointerId);
-        drag=[e.clientX,e.clientY,...poses[selected],positions[selected][2]*box.width/screen.width];
+        drag=[e.clientX,e.clientY,...angles(),positions[selected][2]*box.width/screen.width];
         queue();
       };
       screen.onpointermove=e=>{
@@ -9718,8 +9770,8 @@ def _model_view():
         if(pair&&e.key===' '){e.preventDefault();selected=1-selected;queue()}
         if(e.key.startsWith('Arrow')){
           e.preventDefault();
-          rotate(selected,poses[selected][0]+.15*((e.key==='ArrowRight')-(e.key==='ArrowLeft')),
-            poses[selected][1]+.1*((e.key==='ArrowDown')-(e.key==='ArrowUp')));
+          rotate(selected,angles()[0]+.15*((e.key==='ArrowRight')-(e.key==='ArrowLeft')),
+            angles()[1]+.1*((e.key==='ArrowDown')-(e.key==='ArrowUp')));
         }
       };
       draw();
@@ -9743,8 +9795,8 @@ def _show_model(spec, item, bg, mode, fill, blur, zoom, x, y, custom):
             studio = "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode()
     _model_view()(data={"studio":studio,"image":"data:image/png;base64,"+base64.b64encode(buf.getvalue()).decode(),
                         "face":min(1, spec.art/spec.cut), "fold":min(1,spec.fold/spec.cut), "square":spec.shape=="square"},
-                  key="button_model_r17")
-    st.caption(f"{spec.size:g} mm · Simulador r17 · O acabamento é ilustrativo e não altera os arquivos de impressão.")
+                  key="button_model_r18")
+    st.caption(f"{spec.size:g} mm · Simulador r18 · O acabamento é ilustrativo e não altera os arquivos de impressão.")
 
 def main():
     st.set_page_config(
@@ -11711,7 +11763,7 @@ def main():
                             on_click=_step_history, args=("past",), use_container_width=True)
                 redo.button("↷ Refazer", key="redo_edit", help="Ctrl+Y ou Ctrl+Shift+Z", disabled=not history["future"],
                             on_click=_step_history, args=("future",), use_container_width=True)
-                if view.button("Ver em 3D", help="Simulador 3D · Logomarca, zoom e vídeo · r17", key="model_edit", disabled=selected_item is None, use_container_width=True):
+                if view.button("Ver em 3D", help="Simulador 3D · Logomarca, zoom e vídeo · r18", key="model_edit", disabled=selected_item is None, use_container_width=True):
                     _show_model(spec, selected_item, bg, fit_mode, background_mode, blur_mm, zoom, off_x, off_y,
                                 custom_background_bytes if has_custom_background else None)
                 _history_keys()(key="edit_keys", height=1, on_move_change=_key_move,
