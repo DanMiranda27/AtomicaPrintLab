@@ -8974,13 +8974,35 @@ def _autosave(settings, h):
 
 @st.cache_resource(show_spinner=False)
 def _model_view():
-    return st.components.v2.component("atomica_button_model_r19", html="""
+    return st.components.v2.component("atomica_button_model_r20", html="""
     <div class="model">
       <div class="mock-stage">
         <div class="mock-views"><button aria-pressed="true">Botton Único</button><button aria-pressed="false">Botton Duplo</button></div>
-        <canvas width="1440" height="1080" tabindex="0" aria-label="Arraste cada botton para girar. Use Tab e as setas pelo teclado."></canvas>
+        <div class="viewport"><canvas width="1440" height="1080" tabindex="0" aria-label="Arraste cada botton para girar. Use Tab e as setas pelo teclado."></canvas>
+          <button class="fullscreen" aria-label="Tela cheia" title="Tela cheia">⛶</button>
+        </div>
+        <div class="controls">
         <div class="mock-views"><button>45°</button><button>Lateral</button><button>Restaurar posição</button></div>
         <button class="linkPair" hidden aria-pressed="false">Girar juntos</button>
+        <button class="pan" aria-pressed="false" title="Arraste para mover o conjunto">Mover</button>
+        <button class="center">Centralizar</button>
+        <button class="branding">＋ Logomarca</button>
+        </div>
+        <div class="controls playback">
+          <button class="play">▶ Girar</button>
+          <label class="speedLabel">Velocidade
+            <select class="speed" aria-label="Velocidade do giro">
+              <option value="0.25">0,25×</option><option value="0.5">0,5×</option><option value="0.75">0,75×</option>
+              <option value="1" selected>1×</option><option value="1.5">1,5×</option><option value="2">2×</option><option value="3">3×</option>
+            </select>
+          </label>
+          <div class="zoomRow" role="group" aria-label="Zoom">
+            <button class="less" aria-label="Diminuir zoom">−</button>
+            <button class="resetZoom" title="Restaurar zoom" aria-label="Restaurar zoom">100%</button>
+            <button class="more" aria-label="Aumentar zoom">+</button>
+            <input type="range" class="viewZoom" min="40" max="250" value="100" hidden>
+          </div>
+        </div>
         <small class="help"></small>
       </div>
       <div class="mock-tools">
@@ -9001,8 +9023,10 @@ def _model_view():
           <input aria-label="Escolher cor de fundo" type="color" value="#ffffff">
         </div>
         <input hidden type="file" accept="image/png,image/jpeg,image/webp" aria-label="Imagem de fundo">
-        <details class="branding"><summary>Logomarca</summary>
-        <div class="panel brandPanel">
+        <button class="download">↓ Baixar</button>
+        </div>
+        <div class="panel brandPanel" hidden>
+          <div class="head">Logomarca <button class="doneLogo">Concluir</button></div>
           <input class="logoFile" type="file" aria-label="Carregar logomarca" accept="image/png,image/jpeg,image/webp">
           <small>Use um PNG transparente para manter o recorte.</small>
           <div class="corners" aria-label="Posição da logomarca">
@@ -9013,10 +9037,6 @@ def _model_view():
           <label>Margem <output></output><input type="range" class="margin" min="0" max="15" value="4"></label>
           <label>Opacidade <output></output><input type="range" class="opacity" min="5" max="100" value="100"></label>
           <button class="clearLogo" disabled>Remover logomarca</button>
-        </div></details>
-        <div class="head">Enquadramento <button class="resetZoom" aria-label="Restaurar zoom">100%</button></div>
-        <label class="zoomRow">Zoom <output></output><input type="range" class="viewZoom" min="40" max="200" value="100"></label>
-        <button class="download">↓ Baixar</button>
         </div>
         <div class="panel exportPanel" hidden>
           <div class="head">Baixar <button class="back">← Voltar à edição</button></div>
@@ -9038,7 +9058,6 @@ def _model_view():
           </div>
           <label hidden class="angleRow">Ângulo para cada lado <output></output><input class="angle" type="range" min="1" max="180" value="45"></label>
           <label>Duração <output></output><input class="seconds" type="range" min="1" max="30" value="6"></label>
-          <button class="play">▶ Prévia do giro</button>
           <small class="motionNote"></small>
           <div class="settings"><label class="setting">Qualidade<select class="quality" aria-label="Qualidade do vídeo"><option value="1080">1080p</option><option value="720">720p</option></select>
           </label><label class="setting">Fluidez<select class="fps"><option value="24">24 fps</option><option value="30">30 fps</option><option value="60">60 fps</option></select></label></div>
@@ -9061,8 +9080,30 @@ def _model_view():
     .model .setting{display:grid;gap:5px;min-width:0}
     .model .motions button,.model .formats button,.model .back{padding:8px 3px;font-size:12px}
     .model .motions span{display:block;font-size:24px;line-height:1.15;color:#9deaff}
-    .model .branding{border-top:1px solid #34465b;padding:8px 0 2px}
-    .model summary{font-weight:700;cursor:pointer}
+    .model{container-type:inline-size;--studio-height:clamp(420px,calc(100dvh - 205px),1060px);align-items:flex-start}
+    .model:fullscreen{--studio-height:calc(100dvh - 28px);width:100vw;height:100dvh;border-radius:0;overflow:auto}
+    .model .mock-stage{display:flex;flex-direction:column;height:var(--studio-height);gap:9px;flex:1 1 390px}
+    .model .mock-tools{align-content:start;flex:0 1 282px;max-height:var(--studio-height);overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+    .model .viewport{position:relative;min-height:0;flex:1;display:flex;align-items:center;justify-content:center;background:#091320;border-radius:14px}
+    .model .viewport canvas{margin:0;max-height:100%;max-width:100%;flex:none;user-select:none}
+    .model .fullscreen{position:absolute;right:8px;top:8px;background:#101b2be6;font-size:21px;line-height:1;padding:7px}
+    .controls,.speedLabel,.zoomRow{display:flex;align-items:center;justify-content:center;gap:6px}
+    .controls{flex-wrap:wrap}
+    .model .controls button,.model .speed{font-size:12px;padding:7px 9px}
+    .model .linkPair{margin:0}
+    .model .playback{gap:12px}
+    .model .zoomRow{gap:3px}
+    .model .resetZoom{min-width:58px;color:#83ecff}
+    .model .play{min-width:80px}
+    .model .help{margin:0;min-height:18px}
+    @container(max-width: 690px){
+      .model .mock-stage,.model .mock-tools{flex-basis:100%}
+      .model .mock-stage{height:clamp(375px,63dvh,650px)}
+      .model .mock-tools{max-height:32dvh}
+      .model .controls button,.model .speed{padding:5px 6px}
+      .model .playback{gap:5px}
+      .speedLabel{font-size:11px}
+    }
     .model .brandPanel{padding-top:10px}
     .model .download{background:#c51268;padding:11px 4px;font-size:15px}
     .model .exportPanel{gap:10px}
@@ -9072,7 +9113,7 @@ def _model_view():
     .model .exportPanel .head button{padding:6px 9px}
     .model .corners button{padding:7px 3px;font-size:12px}
     .model .video{background:#c51268;padding:11px 4px}
-    .linkPair{margin-top:7px}
+
     .model * {box-sizing:border-box}
     .mock-stage {flex:3 1 360px;text-align:center;min-width:0}
     .mock-tools {flex:1 1 218px;min-width:0;display:grid;grid-template-columns:100%;gap:8px;padding:14px;border-radius:14px;background:#152538}
@@ -9224,14 +9265,14 @@ def _model_view():
             color=mix(color,vec3(1.,.972,.95),clamp(gloss*((.065+.84*rim)*shine*(1.27-rough)+.12*pow(1.-f,3.)+.025),0.,.97));
           }else if(mat.x<2.5){
             float ao=mat.y;
-            vec2 pos=mat2(.997,.078,-.078,.997)*vec2(-local.x-.016,local.y-.12);
+            vec2 pos=vec2(-local.x-.016,local.y-.12);
             if(mat.x>2.15){
               ao*=1.-.28*exp(-length(max(abs(pos-vec2(-.46,.014))-vec2(.13,.088),vec2(0.)))*22.);
               ao*=1.-.18*exp(-abs(pos.y-.05)*47.);
             }else if(mat.x>2.05&&abs(pos.y)<.068)ao*=.54+.42*smoothstep(-.012,.044,pos.y);
             if(mat.x<1.5){
               vec2 p=vec2(-local.x-.016,local.y-.12);
-              vec2 q=mat2(.997,.078,-.078,.997)*p;
+              vec2 q=p;
               float dist=length(max(abs(q-vec2(.012,-.018))-vec2(.606,.134),vec2(0.)));
               ao*=1.-.27*exp(-dist*29.);
               ao*=1.-.20*exp(-length(max(abs(q)-vec2(.59,.102),vec2(0.)))*52.);
@@ -9296,7 +9337,7 @@ def _model_view():
         [.85,-.213,2.99,0],[.824,-.216,pi,0],[.805,-.214,3.28,0],[.782,-.208,3.72,0],
         [.766,-.188,4.2,0],[.743,-.084,4.52,0,.93],[.73,-.059,4.04,0,.82],
         [.704,-.052,pi,0,.88],[.64,-.052,pi,0,.99],[0,-.052,pi,0]],1);
-      const C=Math.cos(.078),S=Math.sin(.078);
+      const C=1,S=0;
       function fitting(x,y,z,nx,ny,nz,metal=2){
         return [-.016-C*x-S*y,.12-S*x+C*y,-z,-C*nx-S*ny,-S*nx+C*ny,-nz,0,0,metal,1];
       }
@@ -9390,7 +9431,7 @@ def _model_view():
       gl.uniform1f(uniform('faceRatio'),data.face);
       const strength=$('.strength'),hue=$('.hue'),shine=$('.shine'),texture=$('.rough');
       let frame=0,drag=null,ready=false,pair=false,holo=false,selected=0,photoBg=null;
-      const poses=[[0,0],[Math.PI+.018,-.095]];
+      const poses=[[0,0],[Math.PI,0]];
       let positions=[];
       // Cada amostra recebe um instante explícito, mesmo se a renderização
       // demorar mais que a duração do vídeo.
@@ -9454,7 +9495,51 @@ def _model_view():
       }
 
       const viewZoom=$('.viewZoom');
-      viewZoom.oninput=queue;
+      const pan=$('.pan'),speed=$('.speed'),full=$('.fullscreen');
+      const offset=[0,0],states=new Map(),touches=new Map();
+      let pinch=null,phase=0;
+      function zoomTo(value){
+        viewZoom.value=Math.round(value);
+        queue();
+      }
+      $('.less').onclick=()=>zoomTo(+viewZoom.value-10);
+      $('.more').onclick=()=>zoomTo(+viewZoom.value+10);
+      $('.center').onclick=()=>{offset.fill(0);draw()};
+      pan.onclick=()=>{
+        const active=pan.getAttribute('aria-pressed')!=='true';
+        pan.setAttribute('aria-pressed',String(active));screen.style.cursor=active?'move':'grab';
+        draw();
+      };
+      function updateFull(){
+        const on=root.matches(':fullscreen');
+        full.textContent=on?'⊡':'⛶';
+        full.title=on?'Sair da tela cheia':'Tela cheia';
+        full.setAttribute('aria-label',full.title);
+      }
+      document.addEventListener('fullscreenchange',updateFull);
+      full.onclick=async()=>{
+        try{
+          if(root.matches(':fullscreen'))await document.exitFullscreen();
+          else await root.requestFullscreen();
+        }catch{status.textContent='Tela cheia indisponível neste navegador.'}
+      };
+      screen.onwheel=e=>{
+        if(recording)return;
+        e.preventDefault();
+        const change=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?300:1);
+        zoomTo(+viewZoom.value*Math.exp(-Math.max(-200,Math.min(200,change))*.0015));
+      };
+      function logoPanel(open){
+        $('.visualPanel').hidden=open;
+        $('.brandPanel').hidden=!open;
+        $('.mock-tools').scrollTop=0;
+        $('.branding').setAttribute('aria-pressed',String(open));
+      }
+      $('.branding').onclick=()=>{
+        const open=$('.brandPanel').hidden;
+        logoPanel(open);if(open&&!logoInput.files.length)logoInput.click();
+      };
+      $('.doneLogo').onclick=()=>logoPanel(false);
       $('.resetZoom').onclick=()=>{viewZoom.value=100;draw()};
       const logoInput=$('.logoFile'),logoSize=$('.logoSize'),margin=$('.margin'),opacity=$('.opacity');
       const linkPair=$('.linkPair'),angle=$('.angle'),seconds=$('.seconds');
@@ -9468,6 +9553,8 @@ def _model_view():
         stopMotion();
         $('.visualPanel').hidden=open;
         $('.exportPanel').hidden=!open;
+        $('.branding').disabled=open;
+        $('.mock-tools').scrollTop=0;
         status.textContent='';draw();
         (open?back:download).focus({preventScroll:true});
       }
@@ -9485,7 +9572,7 @@ def _model_view():
       moves.forEach((b,i)=>b.onclick=()=>{
         movement=i?'swing':'full';
         moves.forEach((el,k)=>el.setAttribute('aria-pressed',String(i===k)));
-        started=performance.now();spin=0;status.textContent='';draw();
+        phase=0;started=performance.now();spin=0;status.textContent='';draw();
       });
       logoInput.onchange=()=>{
         const f=logoInput.files[0];if(!f)return;
@@ -9516,17 +9603,19 @@ def _model_view():
       }
       function tick(now){
         if(!moving||disposed)return;
-        spin=turn(((now-started)/(1000*seconds.value))%1);
+        phase=(phase+Math.max(0,now-started)*Number(speed.value)/6000)%1;
+        started=now;spin=turn(phase);
         scene(ctx,positions);
         anim=requestAnimationFrame(tick);
       }
       function stopMotion(){
-        moving=false;cancelAnimationFrame(anim);spin=0;play.textContent='▶ Prévia do giro';
+        moving=false;cancelAnimationFrame(anim);phase=spin=0;play.textContent='▶ Girar';
       }
       play.onclick=()=>{
         if(moving){stopMotion();draw();return}
-        moving=true;started=performance.now();play.textContent='■ Parar prévia';anim=requestAnimationFrame(tick);
+        moving=true;started=performance.now();play.textContent='■ Parar';anim=requestAnimationFrame(tick);
       };
+      speed.onchange=()=>{started=performance.now();motionUI()};
       linkPair.onclick=()=>{stopMotion();linked=!linked;draw()};
       for(const el of [seconds,angle,quality,fpsControl])el.oninput=()=>{started=performance.now();draw()};
       function dimensions(){
@@ -9539,12 +9628,14 @@ def _model_view():
         linkPair.textContent=linked?'✓ Girar juntos':'Girar juntos';
         root.querySelectorAll('.corners button').forEach((b,i)=>b.setAttribute('aria-pressed',String(i===corner)));
         $('.clearLogo').disabled=!logo;
-        for(const el of [logoSize,margin,opacity,angle,seconds,viewZoom]){
+        $('.resetZoom').textContent=viewZoom.value+'%';
+        for(const el of [logoSize,margin,opacity,angle,seconds]){
           el.previousElementSibling.textContent=el.value+(el===angle?'°':el===seconds?' s':'%');
         }
         $('.angleRow').hidden=movement==='full';
         $('.motionNote').textContent=(pair?(linked?'As duas peças giram em torno do centro do conjunto. ':selected?'Gira a peça de trás. ':'Gira a peça da frente. '):'')+
-          (movement==='full'?'Uma volta completa por vídeo.':'Oscila a partir da posição atual e retorna ao início.');
+          (6/Number(speed.value)).toLocaleString('pt-BR')+' s por '+(movement==='full'?'volta':'ciclo')+' · '+
+          (seconds.value*speed.value/6).toLocaleString('pt-BR',{maximumFractionDigits:2})+(movement==='full'?' volta(s)':' ciclo(s)')+' no vídeo.';
         $('.videoInfo').textContent=dimensions().join(' × ')+' px · '+fpsControl.value+' fps · até 30 s'+(bg.value==='alpha'?' · O vídeo usa fundo branco.':'');
         download.disabled=video.disabled=play.disabled=save.disabled=save.disabled||(logoInput.files.length>0&&!logo);
       }
@@ -9582,7 +9673,7 @@ def _model_view():
           for(let i=0;i<count;i++){
             if(aborted||disposed)return;
             if(failure||gl.isContextLost())throw Error('render');
-            spin=turn(i/count);
+            spin=turn(i*Number(speed.value)/(fps*6));
             scene(target,places);
             const ts=j=>Math.round(j*1000000/fps);
             const v=new VideoFrame(out,{timestamp:ts(i),duration:ts(i+1)-ts(i)});
@@ -9626,7 +9717,7 @@ def _model_view():
         const portrait=h>w*1.1;
         const dx=portrait?.36:.69,dy=portrait?.69:.34;
         const r=Math.min(w/(2.35+(pair?2*dx:0)),h/(2.46+(pair?2*dy:0)))*(data.square?.88:1)*Number(viewZoom.value)/100;
-        const cx=w/2,cy=h/2-.055*r;
+        const cx=w*(.5+offset[0]),cy=h*(.5+offset[1]);
         return pair?[[cx-r*dx,cy+r*dy,r],[cx+r*dx,cy-r*dy,r]]:[[cx,cy,r]];
       }
       function paint(target,places){
@@ -9686,7 +9777,7 @@ def _model_view():
         strength.disabled=hue.disabled=!holo;
         file.hidden=bg.value!=='photo';
         for(const s of [strength,hue,shine,texture])s.previousElementSibling.textContent=s.value+'%';
-        $('.help').textContent=pair&&linked?'Arraste para girar o conjunto em um único eixo.':pair?'Arraste cada peça para girar. Ângulos aplicados '+(selected?'à peça de trás.':'à peça da frente.'):'Arraste para girar ou use as setas.';
+        $('.help').textContent=pan.getAttribute('aria-pressed')==='true'?'Arraste para mover. Centralizar devolve o conjunto ao centro.':pair&&linked?'Arraste para girar o conjunto em um único eixo.':pair?'Arraste cada peça para girar. Ângulos aplicados '+(selected?'à peça de trás.':'à peça da frente.'):'Arraste para girar · Use a roda do mouse ou a pinça para ampliar.';
         if(!busy){
           save.disabled=!ready||(bg.value==='photo'&&!photoBg);
           save.textContent='Baixar PNG · '+w+' × '+h;
@@ -9698,8 +9789,22 @@ def _model_view():
       function preset(i){
         stopMotion();
         if(i===0||i===1||i===4){
-          if(i!==4)pair=i===1;
-          group[0]=group[1]=0;selected=0;poses[0]=[0,0];poses[1]=[Math.PI+.018,-.095];
+          if(i!==4){
+            states.set(pair,{poses:poses.map(p=>p.slice()),group:group.slice(),offset:offset.slice(),
+              selected,linked,zoom:viewZoom.value,ratio:ratio.value,speed:speed.value});
+            pair=i===1;
+          }
+          const state=i===4?null:states.get(pair);
+          const next=state?.poses||[[0,0],[Math.PI,0]];
+          poses[0]=next[0].slice();poses[1]=next[1].slice();
+          group.splice(0,2,...(state?.group||[0,0]));
+          offset.splice(0,2,...(state?.offset||[0,0]));
+          viewZoom.value=state?.zoom||100;
+          selected=state?.selected||0;
+          if(i!==4){
+            linked=state?.linked||false;
+            if(state){ratio.value=state.ratio;speed.value=state.speed}
+          }
         }else rotate(selected,(selected&&!linked?Math.PI:0)+(i===2?-.31:0),i===2?-.744:-1.444);
         draw();
       }
@@ -9793,18 +9898,42 @@ def _model_view():
         queue();
       }
       screen.onpointerdown=e=>{
-        if(recording)return;stopMotion();
+        if(recording)return;
+        screen.setPointerCapture(e.pointerId);
+        touches.set(e.pointerId,[e.clientX,e.clientY]);
+        if(touches.size>=2){
+          drag=null;pinch=[pinchDistance(),Number(viewZoom.value)];return;
+        }
+        if(pan.getAttribute('aria-pressed')==='true'||e.shiftKey){
+          drag={move:true,x:e.clientX,y:e.clientY,start:offset.slice()};return;
+        }
+        if(moving){angles()[0]+=spin;stopMotion()}
         const box=screen.getBoundingClientRect(),px=(e.clientX-box.left)*screen.width/box.width,py=(e.clientY-box.top)*screen.height/box.height;
         const dist=([a,b])=>Math.hypot(px-a,py-b);
         selected=pair&&dist(projected(positions,1))<dist(projected(positions,0))?1:0;
-        screen.setPointerCapture(e.pointerId);
         drag=[e.clientX,e.clientY,...angles(),positions[selected][2]*box.width/screen.width];
         queue();
       };
+      function pinchDistance(){
+        const [a,b]=touches.values();
+        return Math.max(1,Math.hypot(a[0]-b[0],a[1]-b[1]));
+      }
       screen.onpointermove=e=>{
+        if(!touches.has(e.pointerId))return;
+        touches.set(e.pointerId,[e.clientX,e.clientY]);
+        if(pinch&&touches.size>=2){zoomTo(pinch[1]*pinchDistance()/pinch[0]);return}
+        if(drag?.move){
+          const box=screen.getBoundingClientRect();
+          const limit=x=>Math.max(-.48,Math.min(.48,x));
+          offset[0]=limit(drag.start[0]+(e.clientX-drag.x)/box.width);
+          offset[1]=limit(drag.start[1]+(e.clientY-drag.y)/box.height);
+          queue();return;
+        }
         if(drag)rotate(selected,drag[2]+(e.clientX-drag[0])*1.6/drag[4],drag[3]+(e.clientY-drag[1])*1.6/drag[4]);
       };
-      screen.onlostpointercapture=()=>drag=null;
+      screen.onpointerup=screen.onpointercancel=screen.onlostpointercapture=e=>{
+        touches.delete(e.pointerId);drag=null;pinch=null;
+      };
       screen.onkeydown=e=>{
         if(recording)return;
         if(e.key.startsWith('Arrow')||e.key===' ')stopMotion();
@@ -9816,12 +9945,24 @@ def _model_view():
         }
       };
       draw();
-      return ()=>{disposed=aborted=true;stopMotion();photo.onload=null;cancelAnimationFrame(frame);img.onload=null;gl.deleteTexture(tex);gl.deleteBuffer(vb);gl.deleteBuffer(ib);gl.deleteProgram(program)};
+      return ()=>{disposed=aborted=true;document.removeEventListener('fullscreenchange',updateFull);stopMotion();photo.onload=null;cancelAnimationFrame(frame);img.onload=null;gl.deleteTexture(tex);gl.deleteBuffer(vb);gl.deleteBuffer(ib);gl.deleteProgram(program)};
     }""")
 
 
 @st.dialog("Simulação 3D", width="large")
 def _show_model(spec, item, bg, mode, fill, blur, zoom, x, y, custom):
+    st.markdown("""
+    <span class="atomica-studio-dialog" hidden></span>
+    <style>
+    div[role="dialog"]:has(.atomica-studio-dialog) {
+        width: min(96vw, 1720px) !important;
+        max-width: 96vw !important;
+        max-height: 97dvh !important;
+        margin: 1.5dvh auto !important;
+    }
+    div[role="dialog"]:has(.atomica-studio-dialog) [data-testid="stVerticalBlock"] {gap: .4rem}
+    </style>
+    """, unsafe_allow_html=True)
     image = render_artwork(spec, load_image_preview(item["image_digest"], item["image"], max_side=2560),
         ppm=2048/spec.cut, zoom=zoom, off_x=x, off_y=y, bg=bg, fit_mode=mode,
         background_mode=fill, blur_mm=blur, clip_cut=False,
@@ -9836,8 +9977,8 @@ def _show_model(spec, item, bg, mode, fill, blur, zoom, x, y, custom):
             studio = "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode()
     _model_view()(data={"studio":studio,"image":"data:image/png;base64,"+base64.b64encode(buf.getvalue()).decode(),
                         "face":min(1, spec.art/spec.cut), "fold":min(1,spec.fold/spec.cut), "square":spec.shape=="square"},
-                  key="button_model_r19")
-    st.caption(f"{spec.size:g} mm · Simulador r19 · O acabamento é ilustrativo e não altera os arquivos de impressão.")
+                  key="button_model_r20")
+    st.caption(f"{spec.size:g} mm · Simulador r20 · O acabamento é ilustrativo e não altera os arquivos de impressão.")
 
 def main():
     st.set_page_config(
