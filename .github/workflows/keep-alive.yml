@@ -1,125 +1,54 @@
-name: Keep Atômica Print Lab awake
+name: Verificar disponibilidade do Atômica Print Lab
 
 on:
-  push:
-    paths:
-      - .github/workflows/keep-alive.yml
-  schedule:
-    # O Community Cloud hiberna após 12 h sem tráfego.
-    # Frequência de 15 min reduz o risco de uma janela sem visitas.
-    - cron: "*/15 * * * *"
   workflow_dispatch:
+  schedule:
+    - cron: "23 */4 * * *"
 
 permissions:
   contents: read
 
 concurrency:
-  group: atomica-print-lab-native-resume
+  group: atomica-print-lab-portal
   cancel-in-progress: false
 
 jobs:
-  keepalive:
-    name: Reativar e verificar o Atômica Print Lab
-    runs-on: ubuntu-latest
+  portal:
+    runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
-      - name: Configurar Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
-      - name: Instalar cliente HTTP
-        run: python -m pip install --disable-pip-version-check requests
-
-      - name: Solicitar reativação e confirmar resposta real do app
-        env:
-          APP_URL: https://atomicaprintlab.streamlit.app
+      - name: Instalar Playwright
+        run: python -m pip install 'playwright>=1.50,<2'
+      - name: Confirmar o portal sem autenticar no editor
         run: |
           python - <<'PY'
-          import os
           import time
-          import uuid
-          import requests
+          from playwright.sync_api import sync_playwright
 
-          app_url = os.environ["APP_URL"].rstrip("/")
-          session = requests.Session()
-          session.headers.update({
-              "User-Agent": "Mozilla/5.0 (compatible; AtomicaPrintLab-KeepAlive/2.0)",
-              "Accept": "text/html,application/json,text/plain,*/*",
-              "Cache-Control": "no-cache",
-              "Pragma": "no-cache",
-          })
-
-          # O endpoint de status fornece o token CSRF usado pelo botão
-          # nativo de retomada do Streamlit.
-          csrf_response = session.get(
-              f"{app_url}/api/v2/single_app/status",
-              timeout=(15, 30),
-          )
-          csrf_token = csrf_response.headers.get("x-csrf-token")
-          if not csrf_token:
-              raise RuntimeError(
-                  "Não foi possível obter o token CSRF. "
-                  f"HTTP {csrf_response.status_code}."
-              )
-
-          resume_response = session.post(
-              f"{app_url}/api/v2/app/resume",
-              headers={
-                  "x-csrf-token": csrf_token,
-                  "x-streamlit-machine-id": str(uuid.uuid4()),
-                  "Origin": app_url,
-                  "Referer": f"{app_url}/",
-              },
-              timeout=(15, 45),
-          )
-          print(f"Solicitação de retomada: HTTP {resume_response.status_code}")
-          if resume_response.status_code not in (200, 202, 204):
-              raise RuntimeError(
-                  "O Streamlit recusou a retomada: "
-                  f"HTTP {resume_response.status_code}; "
-                  f"{(resume_response.text or '')[:300]}"
-              )
-
-          # HTTP 204 no endpoint de retomada não prova que o app iniciou.
-          # Fazemos visitas reais e aguardamos o health check e a página.
-          health_url = f"{app_url}/_stcore/health"
-          sleep_markers = (
-              "this app has gone to sleep",
-              "yes, get this app back up",
-          )
-
-          for attempt in range(1, 19):
-              try:
-                  health = session.get(health_url, timeout=(10, 15))
-                  page = session.get(app_url, timeout=(10, 20))
-                  page_text = (page.text or "").lower()
-
-                  print(
-                      f"Tentativa {attempt}/18 — "
-                      f"health HTTP {health.status_code}; "
-                      f"página HTTP {page.status_code}"
-                  )
-
-                  if (
-                      health.status_code == 200
-                      and page.status_code == 200
-                      and not any(marker in page_text for marker in sleep_markers)
-                  ):
-                      print(
-                          "CONFIRMADO: o endpoint de saúde e a página do "
-                          "Atômica Print Lab responderam após a retomada."
-                      )
-                      raise SystemExit(0)
-
-              except requests.RequestException as exc:
-                  print(f"Tentativa {attempt}/18 ainda aguardando: {exc}")
-
-              time.sleep(10)
-
-          raise RuntimeError(
-              "A solicitação de retomada foi aceita, mas o app não confirmou "
-              "uma resposta saudável em até 3 minutos. Consulte os logs do "
-              "Streamlit Community Cloud."
-          )
+          with sync_playwright() as p:
+              browser = p.chromium.launch(channel="chrome", headless=True)
+              page = browser.new_page()
+              page.goto("https://atomicaprintlab.streamlit.app/", wait_until="domcontentloaded")
+              deadline = time.monotonic() + 240
+              requested = False
+              while time.monotonic() < deadline:
+                  if page.get_by_text("You do not have access to this app or it does not exist", exact=True).is_visible():
+                      raise RuntimeError("Aplicativo privado ou endereço indisponível.")
+                  wake = page.get_by_role("button", name="Yes, get this app back up!", exact=True)
+                  if not requested and wake.is_visible():
+                      wake.click(timeout=10000)
+                      requested = True
+                  for frame in page.frames:
+                      if frame.is_detached():
+                          continue
+                      if (frame.get_by_role("heading", name="Atômica Print Lab", exact=True).is_visible()
+                              and frame.get_by_role("button", name="Entrar com Google").is_visible()):
+                          print("Portal carregado. Retomada solicitada:", requested)
+                          browser.close()
+                          raise SystemExit(0)
+                  time.sleep(3)
+              raise RuntimeError("A tela de login do Atômica não apareceu em quatro minutos.")
           PY
