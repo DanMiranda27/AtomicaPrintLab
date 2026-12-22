@@ -5334,34 +5334,88 @@ def _drop_surface():
         input.dispatchEvent(new Event('change',{bubbles:true}));
         requestAnimationFrame(()=>input.closest('form,[data-testid="stForm"],[data-testid="stFileUploader"]')?.scrollIntoView({block:'center',behavior:'smooth'}));
       }
-      // No celular, a galeria pode devolver os arquivos durante a reconexão.
-      // Mantenha os File originais e encaminhe a seleção uma única vez.
+      // O seletor do Android pode permanecer aberto durante um rerun.
+      // Observe o próprio input, inclusive se ele sair do DOM nesse intervalo.
       function watchPicker(e) {
         const input=e.target;
         if(input!==uploader()) return;
-        // Informe também os tipos MIME aos seletores móveis que ignoram extensões.
+        window.atomicaPickerSession?.abort();
+        const session=new AbortController();
+        window.atomicaPickerSession=session;
+        const listen={capture:true,signal:session.signal};
+        input.value='';
         if(!input.accept.includes('image/png'))
           input.accept+=',image/png,image/jpeg,image/webp,image/avif,application/pdf';
-        const listener=new AbortController();
-        function resume(event) {
-          listener.abort();
-          const files=input.files;
-          if(!files?.length || input===uploader()) return;
-          event.stopImmediatePropagation();
-          const deadline=Date.now()+60000;
-          const pending=setInterval(()=>{
-            const current=uploader();
-            if(current) {
-              clearInterval(pending);
-              current.files=files;
-              current.dispatchEvent(new Event('change',{bubbles:true}));
-            } else if(Date.now()>=deadline) {
-              clearInterval(pending);
-            }
-          },300);
+        let snapshot, fallback, retry, deadline;
+        session.signal.addEventListener('abort',()=>{
+          clearTimeout(fallback);
+          clearTimeout(retry);
+          if(window.atomicaPickerSession===session) delete window.atomicaPickerSession;
+        });
+        function remember() {
+          if(input.files?.length) snapshot=input.files;
         }
-        input.addEventListener('change',resume,{capture:true,signal:listener.signal});
-        input.addEventListener('cancel',()=>listener.abort(),{signal:listener.signal});
+        function report(message) {
+          const box=document.querySelector('.st-key-artwork_upload [data-testid="stFileUploader"]');
+          if(!box) return;
+          const notice=document.createElement('div');
+          notice.setAttribute('role','alert');
+          notice.textContent=message;
+          box.appendChild(notice);
+          setTimeout(()=>notice.remove(),10000);
+        }
+        function forward() {
+          const current=uploader();
+          if(!current) {
+            if(Date.now()<deadline) {
+              retry=setTimeout(forward,300);
+              return;
+            }
+            session.abort();
+            report('Envio interrompido. Aguarde a reconexão e selecione os arquivos novamente.');
+            return;
+          }
+          // Desarme antes do evento sintético para não reenviar o mesmo lote.
+          session.abort();
+          try {
+            current.files=snapshot;
+            current.dispatchEvent(new Event('change',{bubbles:true}));
+          } catch {
+            report('Não foi possível recuperar a seleção. Use Upload para tentar novamente.');
+          }
+        }
+        function receive(event) {
+          remember();
+          if(!snapshot) {
+            session.abort();
+            report('O dispositivo não retornou arquivos. Selecione as imagens novamente em Upload.');
+            return;
+          }
+          if(event?.type==='change' && input===uploader() && input.files?.length) {
+            session.abort();
+            return;
+          }
+          event?.stopImmediatePropagation();
+          clearTimeout(fallback);
+          if(deadline) return;
+          deadline=Date.now()+60000;
+          forward();
+        }
+        function checkReturn() {
+          if(deadline) return;
+          remember();
+          if(document.hidden) return;
+          clearTimeout(fallback);
+          fallback=setTimeout(()=>{
+            remember();
+            if(snapshot) receive();
+          },500);
+        }
+        input.addEventListener('input',checkReturn,listen);
+        input.addEventListener('change',receive,listen);
+        input.addEventListener('cancel',()=>session.abort(),listen);
+        document.addEventListener('visibilitychange',checkReturn,listen);
+        window.addEventListener('focus',checkReturn,{signal:session.signal});
       }
       window.addEventListener('click',watchPicker,opts);
       window.addEventListener('dragenter',over,opts);
