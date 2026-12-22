@@ -5292,6 +5292,133 @@ def _send_nearby_previews(assets, current):
 
 
 @st.cache_resource(show_spinner=False)
+def _direct_photo_picker():
+    """Seleção unitária independente do formulário de lotes e do dropzone."""
+    return st.components.v2.component("atomica_direct_photo", html="""
+    <div class="quick">
+      <input hidden type="file" accept="image/*">
+      <button class="choose" type="button">＋ Adicionar uma foto da galeria</button>
+      <div role="status" aria-live="polite">Envio direto · PNG, JPG, WEBP ou AVIF · até 20 MB</div>
+      <button class="retry" type="button" hidden>Tentar enviar novamente</button>
+    </div>""", css="""
+    .quick{font:14px system-ui;color:inherit}
+    .quick button{border:1px solid #1ba9d8;background:#103340;color:#ecfbff;
+      font:600 15px system-ui;border-radius:11px;width:100%;min-height:46px;
+      cursor:pointer;touch-action:manipulation}
+    .quick button:disabled{opacity:.65}
+    .quick [role=status]{font-size:13px;margin:6px 0;overflow-wrap:anywhere}
+    """, js=r"""
+    export default function({parentElement, data, setTriggerValue}) {
+      const root=parentElement.querySelector('.quick');
+      const input=root.querySelector('input'), choose=root.querySelector('.choose');
+      const retry=root.querySelector('.retry'), status=root.querySelector('[role=status]');
+      const state=parentElement.photoState ??= {};
+      state.emit=setTriggerValue;
+      function report(message, busy=false, again=false) {
+        status.textContent=message;
+        choose.disabled=busy;
+        retry.hidden=!again;
+        state.view=[message,busy,again];
+      }
+      state.report=report;
+      if (state.view) report(...state.view);
+      if (state.file && data.receipt===state.id) {
+        clearTimeout(state.timer);
+        state.file=null;
+        report(data.message);
+      }
+      async function send() {
+        const {file,id}=state;
+        if (!file) return;
+        clearTimeout(state.timer);
+        report('Lendo '+file.name+'…',true);
+        try {
+          if (!file.size) throw new Error();
+          const url=await new Promise((resolve,reject)=>{
+            const r=new FileReader();
+            r.onload=()=>resolve(r.result);
+            r.onerror=r.onabort=reject;
+            r.readAsDataURL(file);
+          });
+          if (id!==state.id || !state.file) return;
+          state.report('Enviando '+file.name+'… Aguarde a confirmação.',true);
+          state.emit('photo',{id,name:file.name,body:url.slice(url.indexOf(',')+1)});
+          state.timer=setTimeout(()=>{
+            if (id===state.id && state.file)
+              state.report('O editor ainda não confirmou. Confira a conexão e tente novamente.',false,true);
+          },30000);
+        } catch {
+          state.report('Falha ao ler ou enviar a foto. Tente novamente ou escolha pelo app Arquivos.',false,true);
+        }
+      }
+      choose.onclick=()=>{
+        input.value='';
+        if (!state.file) report('Aguardando a foto. Se a galeria voltar sem arquivo, tente pelo app Arquivos.');
+        input.click();
+      };
+      input.oncancel=()=>{if(!state.file) report('Nenhuma foto selecionada. Toque para escolher novamente.')};
+      input.onchange=()=>{
+        const file=input.files?.[0];
+        if(!file) return input.oncancel();
+        input.value='';
+        clearTimeout(state.timer);
+        state.file=null;
+        if(file.size>20*1024*1024) return report('Acima de 20 MB. Use o envio em lote abaixo.');
+        state.id=Array.from(crypto.getRandomValues(new Uint8Array(18)),n=>n.toString(16).padStart(2,'0')).join('');
+        state.file=file;
+        send();
+      };
+      retry.onclick=send;
+    }
+    """)
+
+
+def _receive_direct_photo(spec):
+    state = st.session_state
+    receipt = state.get("_photo_receipt", {})
+    event = _direct_photo_picker()(key="direct_photo", data=receipt, on_photo_change=lambda: None)
+    photo = _component_value(event, "photo")
+    if not isinstance(photo, dict):
+        return
+    transfer = photo.get("id")
+    if not isinstance(transfer, str) or len(transfer) != 36:
+        return
+    recent = state.setdefault("_received_photo_ids", [])
+    if transfer in recent:
+        return
+    try:
+        encoded = photo["body"]
+        if not isinstance(encoded, str) or len(encoded) > 27962028:
+            raise ValueError()
+        content = base64.b64decode(encoded, validate=True)
+        if not content or len(content) > 20 * 1024**2:
+            raise ValueError()
+        with Image.open(io.BytesIO(content), formats=("PNG", "JPEG", "WEBP", "AVIF")) as im:
+            suffix = im.format.lower()
+        name = Path(str(photo.get("name") or "foto")).name[:240]
+        if not name.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".avif")):
+            name = f"{Path(name).stem}.{suffix}"
+        digest, thumb = prepare_uploaded_artwork(name, content)
+        items = state["artwork_items"]
+        next_id = max(int(state.get("artwork_next_id", 1)),
+                      1 + max((int(item["id"]) for item in items), default=0))
+        record = _new_artwork_pool_entry(next_id, name, content, digest, thumb, spec)
+    except (KeyError, ValueError, TypeError, OSError, Image.DecompressionBombError, SyntaxError):
+        message = "Não foi possível abrir a foto. Escolha um PNG, JPG, WEBP ou AVIF de até 20 MB."
+        st.toast(message, icon="⚠️")
+    else:
+        items.append(record)
+        state["artwork_next_id"] = next_id + 1
+        if state.get("artwork_selected_id") is None:
+            state["artwork_selected_id"] = next_id
+        message = "Foto adicionada à lista de artes."
+        st.toast(message, icon="✅")
+    state["_received_photo_ids"] = (recent + [transfer])[-40:]
+    state["_photo_receipt"] = {"receipt": transfer, "message": message}
+    st.rerun()
+
+
+@st.cache_resource(show_spinner=False)
 def _drop_surface():
     """Encaminha arquivos ao seletor do Pool, preservando validação e confirmação."""
     return st.components.v2.component("atomica_drop_surface", html="<span></span>", js=r"""
@@ -10639,13 +10766,10 @@ def main():
         "＋ Adicionar imagens",
         expanded=(len(st.session_state["artwork_items"]) == 0),
     ):
-        # O uploader nativo do Streamlit continua sendo o caminho padrão e único
-        # desta área. A seleção fica retida até a confirmação; se um arquivo falhar
-        # na leitura local, os demais são aproveitados e o usuário pode tentar
-        # novamente sem reenviar os que já entraram no Pool.
+        _receive_direct_photo(spec)
         with st.form(f"upload_artworks_{upload_revision}", clear_on_submit=False):
             uploaded_files = st.file_uploader(
-                "Selecione imagens ou um projeto Atômica Print Lab (.atp)",
+                "Envio em lote ou projeto (.atp ou .pdf)",
                 type=["png", "jpg", "jpeg", "webp", "avif", "pdf", "atp"],
                 accept_multiple_files=True,
                 max_upload_size=450,
@@ -10663,8 +10787,8 @@ def main():
 
 
         st.caption(
-            "No celular ou tablet, o seletor de arquivos pode levar alguns segundos para retornar ao navegador. "
-            "A sessão do editor foi configurada para tolerar esse intervalo."
+            "Para uma foto, use o botão da galeria. Para várias, aguarde o envio dos arquivos "
+            "e toque em Adicionar imagens à lista."
         )
 
         if add_uploads:
