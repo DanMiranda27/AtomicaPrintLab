@@ -10194,6 +10194,9 @@ def _studio_dialog(spec, item, bg, mode, fill, blur, zoom, x, y, custom, session
                   key=key, on_navigate_change=lambda: None)
 
 
+UNIFIED_UPLOAD = True
+
+
 def main():
     st.set_page_config(
         page_title=brand.APP_TITLE,
@@ -10719,7 +10722,7 @@ def main():
     upload_revision = st.session_state["artwork_upload_revision"]
     with st.container(key="artwork_upload"):
         uploaded_files = st.file_uploader(
-            "Selecione uma ou mais imagens ou arraste os arquivos para a tela.",
+            "Selecione uma ou mais imagens. O envio é automático.",
             type=["png", "jpg", "jpeg", "webp", "avif", "pdf", "atp"],
             accept_multiple_files=True,
             max_upload_size=450,

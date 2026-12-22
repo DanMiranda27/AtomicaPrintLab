@@ -1,3 +1,4 @@
 [server]
 maxUploadSize = 500
 disconnectedSessionTTL = 600
+runOnSave = true
