@@ -9032,12 +9032,12 @@ def _model_view():
           <select aria-label="Fundo" class="bg"><option value="paper">Estúdio</option><option value="color">Cor sólida</option><option value="photo">Imagem</option><option value="alpha">Transparente</option></select>
           <input aria-label="Escolher cor de fundo" type="color" value="#ffffff">
         </div>
-        <input hidden type="file" accept="image/png,image/jpeg,image/webp" aria-label="Imagem de fundo">
+        <input hidden type="file" accept="image/png,image/jpeg,image/webp,image/avif,.avif" aria-label="Imagem de fundo">
         <button class="download">↓ Baixar</button>
         </div>
         <div class="panel brandPanel" hidden>
           <div class="head">Logomarca <button class="doneLogo">Concluir</button></div>
-          <input class="logoFile" type="file" aria-label="Carregar logomarca" accept="image/png,image/jpeg,image/webp">
+          <input class="logoFile" type="file" aria-label="Carregar logomarca" accept="image/png,image/jpeg,image/webp,image/avif,.avif">
           <small>Use um PNG transparente para manter o recorte.</small>
           <div class="corners" aria-label="Posição da logomarca">
             <button aria-pressed="false">↖ Superior esquerdo</button><button aria-pressed="false">↗ Superior direito</button>
@@ -10646,12 +10646,12 @@ def main():
         with st.form(f"upload_artworks_{upload_revision}", clear_on_submit=False):
             uploaded_files = st.file_uploader(
                 "Selecione imagens ou um projeto Atômica Print Lab (.atp)",
-                type=["png", "jpg", "jpeg", "webp", "pdf", "atp"],
+                type=["png", "jpg", "jpeg", "webp", "avif", "pdf", "atp"],
                 accept_multiple_files=True,
                 max_upload_size=450,
                 key=f"artwork_file_uploader_{upload_revision}",
                 help=(
-                    "Imagens são adicionadas individualmente. Um arquivo .atp recupera o Pool completo e as configurações do projeto. "
+                    "Imagens PNG, JPG, WEBP e AVIF são adicionadas individualmente. Um arquivo .atp recupera o Pool completo e as configurações do projeto. "
                     "PDFs de projeto exportados por versões anteriores também podem ser reabertos. "
                     "Em alguns celulares/tablets, o seletor do próprio sistema pode limitar a seleção múltipla; "
                     "nesse caso, adicione as imagens em etapas menores e confirme cada seleção. Se o seletor abrir outro aplicativo, retorne ao navegador sem fechar a página do editor."
@@ -11388,9 +11388,9 @@ def main():
                             upload_key = f"batch_custom_background_upload_{upload_revision}"
                             uploaded_batch_background = st.file_uploader(
                                 "Escolher imagem de fundo",
-                                type=["png", "jpg", "jpeg", "webp"],
+                                type=["png", "jpg", "jpeg", "webp", "avif"],
                                 key=upload_key,
-                                help="PNG, JPG ou WEBP. Limite de 20 MB.",
+                                help="PNG, JPG, WEBP ou AVIF. Limite de 20 MB.",
                             )
                             if uploaded_batch_background is not None:
                                 try:
@@ -11833,7 +11833,7 @@ def main():
                                 upload_key = f"{prefix}_custom_background_upload_{upload_revision}"
                                 st.file_uploader(
                                     uploader_label,
-                                    type=["png", "jpg", "jpeg", "webp"],
+                                    type=["png", "jpg", "jpeg", "webp", "avif"],
                                     key=upload_key,
                                     on_change=set_artwork_custom_background,
                                     args=(item_id, upload_key),

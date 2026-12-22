@@ -1,6 +1,6 @@
 streamlit>=1.67.0
 reportlab>=4.0
-pillow>=10.0
+pillow>=11.3.0
 qrcode[pil]>=7.4
 rembg[cpu]>=2.0.87
 pypdf>=5.0

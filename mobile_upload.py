@@ -23,7 +23,7 @@ MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 MAX_SESSION_BYTES = 250 * 1024 * 1024
 MAX_SESSION_FILES = 50
 SESSION_TTL_SECONDS = 30 * 60
-ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".avif"}
 
 _LOCK = threading.RLock()
 _SESSIONS: dict[str, dict] = {}
@@ -169,7 +169,7 @@ def get_mobile_upload_port() -> int:
                 filename = "imagem.jpg"
             extension = os.path.splitext(filename)[1].lower()
             if extension not in ALLOWED_EXTENSIONS:
-                self._send(415, b'{"ok":false,"error":"Use PNG, JPG, JPEG ou WEBP."}', "application/json; charset=utf-8")
+                self._send(415, b'{"ok":false,"error":"Use PNG, JPG, JPEG, WEBP ou AVIF."}', "application/json; charset=utf-8")
                 return
 
             data = self.rfile.read(length)
@@ -296,8 +296,8 @@ button:disabled{background:#2c3a50;color:#afbed1;cursor:default}
 details{margin-top:17px;color:#adbed0;font-size:13px;line-height:1.55}summary{cursor:pointer;font-weight:600}details p{margin:8px 0;font-size:13px}footer{font-size:12px;line-height:1.6;text-align:center;padding:16px;color:#abc1d1}
 </style></head><body><main><header>__BRAND__</header><section>
 <h1>Enviar artes para o Pool</h1><p>Escolha imagens da galeria ou tire uma foto para usar no computador.</p>
-<label class="picker"><svg aria-hidden="true" width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.5"/><path d="m4 18 5-4 3 2 4-5 5 5"/></svg>Escolher imagens<small>PNG · JPG · WEBP</small>
-<input id="photos" type="file" accept="image/png,image/jpeg,image/webp" multiple></label>
+<label class="picker"><svg aria-hidden="true" width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.5"/><path d="m4 18 5-4 3 2 4-5 5 5"/></svg>Escolher imagens<small>PNG · JPG · WEBP · AVIF</small>
+<input id="photos" type="file" accept="image/png,image/jpeg,image/webp,image/avif,.avif" multiple></label>
 <div id="files"></div><button id="send" disabled>Enviar imagens</button>
 <progress id="meter" value="0" max="1" hidden aria-label="Progresso do envio"></progress>
 <div id="status" role="status" aria-live="polite"></div>
