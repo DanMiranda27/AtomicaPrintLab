@@ -6996,7 +6996,8 @@ def get_artwork_pool_component():
       const validIds = items.map(item => String(item.id));
       const validSet = new Set(validIds);
       let order = Array.isArray(data?.order) ? data.order.map(String).filter(id => validSet.has(id)) : [];
-      validIds.forEach(id => { if (!order.includes(id)) order.push(id); });
+      const ordered = new Set(order);
+      order = validIds.filter(id => !ordered.has(id)).concat(order);
       const quantities = { ...(data?.quantities || {}) };
       items.forEach(item => {
         const id = String(item.id);
@@ -7073,7 +7074,9 @@ def get_artwork_pool_component():
       const oldStart=(root.pageIndex||0)*(root.pageSize||pageSize);
       const focusChanged=root.lastPoolFocus!==selectedId;
       root.lastPoolFocus=selectedId;
-      showPage(Math.floor((focusChanged ? Math.max(0,order.indexOf(selectedId)) : oldStart)/pageSize));
+      const grew = order.length > (root.lastPoolSize ?? 0);
+      root.lastPoolSize = order.length;
+      showPage(grew ? 0 : Math.floor((focusChanged ? Math.max(0,order.indexOf(selectedId)) : oldStart)/pageSize));
       function goTo(index) {
         showPage(index);
         render();
@@ -8639,16 +8642,16 @@ def _mobile_upload_inbox_monitor(spec: ButtonSpec):
         try:
             digest, thumb_url = prepare_uploaded_artwork(file_name, image_bytes)
             record = _new_artwork_pool_entry(next_id, file_name, image_bytes, digest, thumb_url, spec)
-            items.append(record)
-            added.append(next_id)
+            added.append(record)
             next_id += 1
         except Exception as exc:
             failures.append((file_name, str(exc)))
 
     st.session_state["artwork_next_id"] = next_id
     if added:
+        items[:0] = added
         if st.session_state.get("artwork_selected_id") is None:
-            st.session_state["artwork_selected_id"] = added[0]
+            st.session_state["artwork_selected_id"] = added[0]["id"]
         st.success(f"{len(added)} imagem(ns) recebida(s) e adicionada(s) ao Pool de Artes.")
     if failures:
         st.warning("Alguns arquivos foram ignorados por não serem imagens válidas: " + ", ".join(name for name, _ in failures))
@@ -8839,6 +8842,19 @@ def _static_header():
 def _static_sidebar_logo():
     brand.render_sidebar_logo()
 
+
+
+def _apply_pool_order(items, order):
+    """O navegador pode devolver uma ordem anterior à chegada de novos lotes."""
+    if not isinstance(order, (list, tuple)):
+        return
+    by_id = {int(item["id"]): item for item in items}
+    try:
+        ids = dict.fromkeys(int(value) for value in order)
+    except (TypeError, ValueError):
+        return
+    new = [item for key, item in by_id.items() if key not in ids]
+    items[:] = new + [by_id[key] for key in ids if key in by_id]
 
 
 def _pool_key():
@@ -10782,7 +10798,7 @@ def main():
                             restore_progress.empty()
                         st.toast(str(exc) or "Não foi possível reabrir este projeto.", icon="⚠️")
             else:
-                added_ids = []
+                new_records = []
                 existing_ids_before_upload = {int(item["id"]) for item in st.session_state["artwork_items"]}
                 selected_before_upload = st.session_state.get("artwork_selected_id")
                 processed_signatures = set(st.session_state.get("_artwork_upload_processed_signatures", []))
@@ -10873,15 +10889,16 @@ def main():
                                 preview_total += len(preview)
                         elif preview is not None:
                             st.session_state.setdefault("_import_samples", {})[digest] = preview
-                        st.session_state["artwork_items"].append(record)
-                        added_ids.append(item_id)
+                        new_records.append(record)
                         processed_signatures.add(signature)
 
+                    # Inserir o lote inteiro preserva a ordem dos arquivos selecionados.
+                    st.session_state["artwork_items"][:0] = new_records
                     st.session_state["artwork_next_id"] = next_id
                     st.session_state["_artwork_upload_processed_signatures"] = sorted(processed_signatures)
 
-                    if added_ids and selected_before_upload not in existing_ids_before_upload:
-                        st.session_state["artwork_selected_id"] = added_ids[0]
+                    if new_records and selected_before_upload not in existing_ids_before_upload:
+                        st.session_state["artwork_selected_id"] = new_records[0]["id"]
 
                     if failures:
                         st.warning(
@@ -10896,8 +10913,8 @@ def main():
                         # processados. Isso evita perder a lista se um arquivo falhar.
                         st.session_state["artwork_upload_revision"] += 1
                         st.session_state["_artwork_upload_processed_signatures"] = []
-                        if added_ids:
-                            st.toast(f"{len(added_ids)} imagem(ns) adicionada(s) ao Pool.", icon="✅")
+                        if new_records:
+                            st.toast(f"{len(new_records)} imagem(ns) adicionada(s) ao Pool.", icon="✅")
                         st.rerun()
         _render_mobile_upload_panel(spec)
 
@@ -10948,18 +10965,7 @@ def main():
         saved_pool_state = st.session_state.get(_pool_key())
         skip_saved_quantities = bool(st.session_state.pop("_skip_saved_pool_quantities_once", False))
         if saved_pool_state is not None:
-            current = st.session_state["artwork_items"]
-            current_ids = [int(item["id"]) for item in current]
-            valid_ids = set(current_ids)
-            saved_order = getattr(saved_pool_state, "order", None)
-            if isinstance(saved_order, (list, tuple)):
-                try:
-                    ordered_ids = [int(value) for value in saved_order if int(value) in valid_ids]
-                except (TypeError, ValueError):
-                    ordered_ids = []
-                ordered_ids.extend(item_id for item_id in current_ids if item_id not in ordered_ids)
-                by_id = {int(item["id"]): item for item in current}
-                st.session_state["artwork_items"] = [by_id[item_id] for item_id in ordered_ids]
+            _apply_pool_order(st.session_state["artwork_items"], getattr(saved_pool_state, "order", None))
 
             saved_quantities = getattr(saved_pool_state, "quantities", None)
             if isinstance(saved_quantities, dict) and not skip_saved_quantities:
@@ -11079,17 +11085,7 @@ def main():
                 if delete_nonce:
                     st.session_state["_artwork_pool_delete_ack"] = delete_nonce
 
-            current = st.session_state["artwork_items"]
-            valid_ids = {int(item["id"]) for item in current}
-            result_order = getattr(pool_result, "order", None)
-            if isinstance(result_order, (list, tuple)):
-                try:
-                    ordered_ids = [int(value) for value in result_order if int(value) in valid_ids]
-                except (TypeError, ValueError):
-                    ordered_ids = []
-                ordered_ids.extend(int(item["id"]) for item in current if int(item["id"]) not in ordered_ids)
-                by_id = {int(item["id"]): item for item in current}
-                st.session_state["artwork_items"] = [by_id[item_id] for item_id in ordered_ids]
+            _apply_pool_order(st.session_state["artwork_items"], getattr(pool_result, "order", None))
 
             result_quantities = getattr(pool_result, "quantities", None)
             if isinstance(result_quantities, dict):
