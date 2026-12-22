@@ -8649,7 +8649,7 @@ def _mobile_upload_inbox_monitor(spec: ButtonSpec):
 
     st.session_state["artwork_next_id"] = next_id
     if added:
-        items[:0] = added
+        _prepend_pool_batch(added)
         if st.session_state.get("artwork_selected_id") is None:
             st.session_state["artwork_selected_id"] = added[0]["id"]
         st.success(f"{len(added)} imagem(ns) recebida(s) e adicionada(s) ao Pool de Artes.")
@@ -8842,6 +8842,15 @@ def _static_header():
 def _static_sidebar_logo():
     brand.render_sidebar_logo()
 
+
+
+def _prepend_pool_batch(records):
+    """Inicia o componente com a ordem nova, sem aceitar eventos do Pool anterior."""
+    if not records:
+        return
+    state = st.session_state
+    state["artwork_items"][:0] = records
+    state["_pool_generation"] = state.get("_pool_generation", 0) + 1
 
 
 def _apply_pool_order(items, order):
@@ -10211,6 +10220,7 @@ def _studio_dialog(spec, item, bg, mode, fill, blur, zoom, x, y, custom, session
 
 
 UNIFIED_UPLOAD = True
+_EDITOR_MTIME_NS = Path(__file__).stat().st_mtime_ns if Path(__file__).is_file() else None
 
 
 def main():
@@ -10738,7 +10748,7 @@ def main():
     upload_revision = st.session_state["artwork_upload_revision"]
     with st.container(key="artwork_upload"):
         uploaded_files = st.file_uploader(
-            "Selecione uma ou mais imagens. O envio é automático.",
+            "Envio automático. As novas artes aparecem no início do Pool.",
             type=["png", "jpg", "jpeg", "webp", "avif", "pdf", "atp"],
             accept_multiple_files=True,
             max_upload_size=450,
@@ -10893,7 +10903,7 @@ def main():
                         processed_signatures.add(signature)
 
                     # Inserir o lote inteiro preserva a ordem dos arquivos selecionados.
-                    st.session_state["artwork_items"][:0] = new_records
+                    _prepend_pool_batch(new_records)
                     st.session_state["artwork_next_id"] = next_id
                     st.session_state["_artwork_upload_processed_signatures"] = sorted(processed_signatures)
 

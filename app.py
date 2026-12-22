@@ -1,12 +1,14 @@
 """Ponto de entrada do Atômica Print Lab para Streamlit e Windows."""
 from importlib import reload
+from pathlib import Path
 
 import atomica_editor
 
 
 def main():
-    # Uma sessão ativa pode ainda ter o editor anterior à unificação do Upload.
-    if not getattr(atomica_editor, "UNIFIED_UPLOAD", False):
+    # O módulo pode continuar em memória entre atualizações do Streamlit.
+    source = Path(atomica_editor.__file__)
+    if source.is_file() and getattr(atomica_editor, "_EDITOR_MTIME_NS", None) != source.stat().st_mtime_ns:
         reload(atomica_editor)
     atomica_editor.main()
 
